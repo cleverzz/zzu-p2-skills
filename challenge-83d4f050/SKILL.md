@@ -1,54 +1,94 @@
 ---
 name: bio-pathway-draw
-description: 从机制文字/材料生成与编辑生物机制图与通路图。生物实体命名规范（基因斜体/蛋白正体、同义名归一）、相互作用语义映射（激活/抑制/磷酸化/泛素化/结合/募集/转运）、区室感知的通路布局（膜/胞质/核）、反馈环识别、图例与数据编码一致性校验、可编辑 SVG 源文件与期刊导出。
+description: 从真实论文、机制文字、数据表或既有 SVG 生成与源保留编辑生物机制图/通路图；限定 figure03 等目标范围，复核基因/蛋白/复合物、激活/抑制/修饰/转运、方向与区室证据，交付可编辑 SVG、真实 PNG/PDF、来源映射和校验结果。遇到“根据材料画生物机制/通路”“编辑通路图”“保留来源和可编辑文件”时必须使用。
 ---
 
-# Bio-Pathway-Draw：生物机制图与通路图 Skill
+# Bio-Pathway-Draw
 
-## 用途与适用条件
+## 必须完成实际工作单
 
-把机制描述（文字、表格、带注释的草图）转成**每个实体、每条边都可回溯、区室与方向正确、图例自洽、可继续编辑**的生物机制图/通路图。适用：信号通路、调控网络、分子机制示意图。不适用：统计分析、实验设计、论文写作。
+读取 `/input/case.json`、`/input/task.md` 和 `/input` 下全部真实材料，在 `/app/work` 写中间文件，在 `/app/output` 写最终图稿与 `result.json`。不要只给建议，也不要把整篇论文的缩写和机制堆进一张图。若指定 `figure03`，只使用其图注、引用段落和任务明确要求的材料；范围识别失败时由 Agent 定位，不能直接全选。
 
-## 核心原则
+PDF 必须用 `pdftotext` 或 `pypdf/PyPDF2` 实际读取，扫描图用 OCR/渲染工具检查。实际输入和原论文是事实依据：不得凭领域常识补通路、数值、方向或区室。自动正则只产生候选，**Agent 对照材料的科学复核不可省略**。
 
-1. **实体命名规范**：基因符号（human 全大写）默认按*基因斜体*、蛋白按正体渲染；同义名/旧名归一到材料中最常出现的写法并在 `entities_relations.json` 记录别名映射；物种前缀（如 At/hsa）保留不删。消歧不了的同名实体拆成两个节点并标注 `ambiguous=true`。
-2. **相互作用语义**：动词映射到箭头类型+端点样式（resources/bio_lexicon.json）：激活（实线箭头）、抑制（平头线）、磷酸化（P 圆标箭头）、泛素化（Ub 圆标）、结合（无向或双箭头）、募集（虚线箭头）、转运（跨区室箭头）。匹配不到的关系保留原文动词为证据，type=`other`，不猜测。
-3. **通路方向与拓扑**：上下游按材料语序与已知因果链确定；布局自上而下：膜外/受体 → 膜 → 胞质 → 核；反馈边（指向祖先节点）自动走右侧回流通道并在图例中注明。
-4. **图例与数据编码一致**：颜色/线宽/节点大小若编码数据（表达量、显著性、时间点），图例项必须由数据表生成，校验脚本核对三者一致。
-5. **可编辑与导出**：SVG 真文字、按区室/系列分 `<g>`；导出 PNG/PDF 并附参数检查报告。
+## 先选择生成或源保留编辑
 
-## 调用方式
+所有情况先运行：
 
 ```bash
-python3 scripts/parse_case.py /input/case.json /input/task.md --workdir /app/work
-python3 scripts/extract_bio.py /app/work --materials /input      # 实体归一 + 生物关系抽取
-python3 scripts/build_pathway.py /app/work --outdir /app/output  # 区室布局 SVG + legend + 反馈环
-python3 scripts/export_check.py /app/output/pathway.svg --formats png,pdf
-python3 scripts/finalize.py /app/work /app/output
+SKILL_DIR=/skills/weekly-skill
+mkdir -p /app/work /app/output
+python3 "$SKILL_DIR/scripts/parse_case.py" /input/case.json /input/task.md --workdir /app/work
 ```
 
-## 输入输出
+若输入含既有 SVG 且任务要求 edit/modify/reverse/recolor/编辑/修改，**不得运行 `build_pathway.py` 重画**，进入下方源保留编辑分支。只有生成新图，或源文件为无法恢复图层的位图/PDF时，才进入生成分支。
 
-`/app/output`：`pathway.svg`（分层源文件，含区室背景带）、`pathway.png/pdf`、`entities_relations.json`（实体+别名+边+证据强度）、`provenance.json`、`export_report.json`、`result.json`（output_contract 字段 + status/sources/uncertainty/change_records）。
+## 生成新机制图
 
-## 异常处理
+```bash
+python3 "$SKILL_DIR/scripts/extract_bio.py" /app/work --materials /input
+```
 
-- 输入缺方向信息 → 边标 `direction=unknown`，图例注明，status 记 warning。
-- 同名基因/蛋白歧义 → 拆分节点 + `ambiguous` 标记。
-- 图元过多（>40 节点）→ 按材料中的自然段落拆分面板（多面板 SVG），报告记录。
-- 字体/导出失败 → 同通用导出约定，保留 SVG 源文件。
+打开 `/app/work/entities_relations.json`，对照原任务和材料逐项复核：
 
-## 关键方法
+- `entities[]`：仅目标需要的项目设 `selected=true`。检查 `kind_detail`（gene/protein/complex/cell_type/biological_process/compartment）；同名基因与蛋白有歧义时拆分 ID 并用关系的 `from_id/to_id` 明确连接，或标 `ambiguity_resolved=true` 并记录理由。基因斜体、蛋白正体，别名不能擅自合并家族成员。
+- `relations[]`：`from` 是作用发出端，`to` 是接收端。`A 被 B 抑制` 与 `A is inhibited by B` 必须是 `from=B,to=A,type=inhibition`；binding 为 `undirected`，其余关系为 `forward`。激活用箭头、抑制用平头、结合用菱形、磷酸化/泛素化带 P/Ub，募集和转运与激活区分开。漏项可补，但每项必须有 `evidence` 和 `source={file,span:[start,end]}`。
+- 区室：只有材料明确支持时才填实体的 `compartment`（extracellular/membrane/cytoplasm/nucleus）及 `compartment_source`。跨膜受体不能仅因名称含 receptor 就猜位置；转运到核不等于组成性核定位。无法确定保持 `compartment=null`，图面显示 unspecified。
+- 范围：目标图之外的候选保持 `selected=false`。无法判断的关系不要画，写入 `uncertainty` 或 `change_records`。
+- 数值：`data_values[]` 只保留真实来源数值。需要颜色编码时，将 `data_encoding` 设为 `{"property":"fill","label":"...","values":{"e0":-1.0},"sources":{"e0":{"file":"data.csv","span":[20,35]}}}`；每个值必须对应选中实体、真实数值和来源，不根据显著性或表达量猜数。
+- 标题写入顶层 `title`。复核完成后设 `reviewed=true`，并追加 `change_records`，说明选择、纠错和未解决项。
 
-- **归一化**：大小写/别名表（resources/bio_lexicon.json `aliases`）+ 材料内共现频率；归一决定记录到 change_records。
-- **区室布局**：区室关键词（membrane/cytoplasm/nucleus/膜/胞质/核）映射到横向背景带；节点按区室分配 y 层，跨区室的转运边穿过背景带边界。
-- **反馈环检测**：对 DAG 层级做祖先查询，非树边标记为 feedback 并用贝塞尔右侧绕行。
+然后执行：
 
-## 限制
+```bash
+python3 "$SKILL_DIR/scripts/build_pathway.py" /app/work --out /app/output/pathway.svg
+python3 "$SKILL_DIR/scripts/export_check.py" /app/output/pathway.svg \
+  --formats png,pdf --params "$SKILL_DIR/resources/journal_presets.json" \
+  --preset single_column_300dpi
+python3 "$SKILL_DIR/scripts/validate_diagram.py" /app/work /app/output
+python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
+```
 
-- 词典未覆盖的修饰类型按原文保留；证据强度默认 `reported`，材料未给定量证据不给数值。
-- 自动布局不保证零交叉；交叉数写入 export_report。
+布局按前向边拓扑分层；只有关闭已有路径的一条边作为反馈边外侧绕行，不能把整个环的每条边都标成反馈。明确区室使用分区通道，未知区室不默认胞质。最后打开 PNG/PDF 预览，检查箭头、文字、遮挡、跨区室连线与图例；`validation.json` 有 fail 时修复，或将最终状态如实降为 partial。
 
-## 最小调用示例
+## 源保留编辑既有 SVG
 
-见 `resources/example_minimal.md`（示意，非正式案例结果）。
+先检查源 SVG 的真实元素 ID 和文本，在 `/app/work/source_edit_plan.json` 写最小操作计划。每项必须带任务或原文的 `source={file,span:[start,end]}`：
+
+```json
+{
+  "source_file": "figure03.svg",
+  "operations": [
+    {"op":"set_text", "id":"label-A", "text":"新标签", "source":{"file":"task.md","span":[10,20]}},
+    {"op":"set_attribute", "id":"edge-A-B", "attribute":"stroke", "value":"#b2182b", "source":{"file":"task.md","span":[21,35]}},
+    {"op":"reverse_line", "id":"edge-A-B", "source":{"file":"paper.txt","span":[100,120]}}
+  ]
+}
+```
+
+支持 `set_text`、`replace_text`、`set_attribute`、`recolor_marker`、`reverse_line`。改边颜色时同步相关 marker；`reverse_line` 支持直接 line 或 `<g id>` 内 line，path 不擅自改写。匹配不唯一会停止，禁止修改几何属性、增减元素或改变 ID。
+
+```bash
+python3 "$SKILL_DIR/scripts/edit_source.py" /app/work/source_edit_plan.json --materials /input --out /app/output/pathway.svg
+python3 "$SKILL_DIR/scripts/export_check.py" /app/output/pathway.svg --formats png,pdf --params "$SKILL_DIR/resources/journal_presets.json"
+python3 "$SKILL_DIR/scripts/validate_source_edit.py" /app/work /app/output --base-name pathway
+python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
+```
+
+额外保留 `source_original.svg`、`source_edit_plan.json`、`source_edit_report.json`，检查原图和编辑图的 ID、文字数和形状数一致。
+
+## 交付物与结果契约
+
+- `pathway.svg`：真实 `<text>/<tspan>`，按 compartments/edges/nodes/legend 和每个实体/关系分组，关键图元带来源注释。
+- `pathway.png`、`pathway.pdf`：实际渲染的预览与导出件；PNG 记录尺寸、DPI 和 RGB，PDF 区分矢量与位图后备。
+- `entities_relations.json`、`provenance.json`：实体类型、方向、区室、数值、来源、版本、复核和修改记录。
+- `pathway_layout.json`、`pathway.export_report.json`、`validation.json`：布局、未解析关系、重叠、交叉、导出参数及逐项检查。
+- `result.json`：包含 `case_id`、真实 `status`、`main_result`、`editable_source`、`exports`、`mapping`、`sources`、`uncertainty`、`change_records`，以及原 `output_contract` 的全部顶层字段。路径填实际文件名；空图、缺复核、缺导出不得标 complete。
+
+## 依赖、异常与限制
+
+核心脚本仅需 Python 3 标准库。PDF 文本提取使用 `pdftotext`，后备 `pypdf/PyPDF2`；SVG 渲染优先 `cairosvg`、`rsvg-convert` 或 Inkscape，PNG 可用 ImageMagick。ImageMagick 的 PDF 后备是位图并标 `vector_verified=false`。工具不可用时保留 SVG 并如实报告失败，不声称已嵌入字体或完成视觉检查。
+
+材料缺失、不可读、目标范围不明、实体歧义、来源冲突和数据矛盾分别记录；未知关系或区室不猜。图元过多时按任务的自然机制拆面板，不缩小到不可读。复杂三维结构只降级为有证据的二维关系，不虚构空间位置。
+
+`resources/bio_lexicon.json` 只负责候选识别，`journal_presets.json` 定义输出预设。最小输入、复核示例和示意输出见 `resources/example_minimal.md`，不是正式案例答案。

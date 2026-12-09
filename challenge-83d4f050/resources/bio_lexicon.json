@@ -1,37 +1,35 @@
 {
   "interaction_verbs": {
-    "activation": ["激活", "促进", "诱导", "上调", "activate", "activates", "promote", "promotes", "induce", "induces", "enhance", "enhances", "upregulate", "upregulates", "upregulated"],
-    "inhibition": ["抑制", "阻断", "敲低", "敲除", "下调", "降低", "inhibit", "inhibits", "repress", "represses", "block", "blocks", "knockdown", "knockout", "downregulate", "decrease", "decreases"],
-    "phosphorylation": ["磷酸化", "phosphorylate", "phosphorylates", "phosphorylation", "p-"],
-    "ubiquitination": ["泛素化", "ubiquitinat", "ubiquitination"],
-    "binding": ["结合", "bind", "binds", "binding", "associate", "associates", "interact", "interacts", "recruit", "recruits", "recruitment", "募集"],
-    "transport": ["转运", "转位", "入核", "translocat", "transport", "import", "export", "核转位"]
+    "phosphorylation": ["磷酸化", "\\bphosphorylat\\w*"],
+    "ubiquitination": ["泛素化", "\\bubiquitinat\\w*"],
+    "activation": ["激活", "促进", "诱导", "上调", "增强", "\\bupregulat\\w*", "\\bactivat\\w*", "\\benhanc\\w*", "\\binduc\\w*", "\\bpromot\\w*"],
+    "inhibition": ["抑制", "阻断", "敲低", "敲除", "下调", "降低", "\\binhibit\\w*", "\\brepress\\w*", "\\bblock\\w*", "\\bknockdown\\b", "\\bknockout\\b", "\\bdownregulat\\w*", "\\bdecreas\\w*"],
+    "recruitment": ["募集", "\\brecruit\\w*"],
+    "transport": ["转运到", "转运至", "转位到", "转位至", "\\btranslocat\\w*\\s+(?:to|into)", "\\btransport\\w*\\s+(?:to|into)", "\\bimport\\w*\\s+into", "\\bexport\\w*\\s+to"],
+    "binding": ["结合", "相互作用", "\\bbind(?:s|ing)?\\b", "\\bassociat\\w*\\s+with", "\\binteract\\w*\\s+with"],
+    "containment": ["包含", "包括", "属于", "\\bconsist\\w*\\s+of", "\\bcontain\\w*", "\\bcompris\\w+", "\\bis\\s+part\\s+of", "\\bbelongs?\\s+to"],
+    "causality": ["导致", "引起", "造成", "\\bleads?\\s+to", "\\bresult\\w*\\s+in", "\\bcaus\\w+"]
   },
-  "edge_render": {
-    "activation":       {"marker": "arrow", "dash": null, "label": null},
-    "inhibition":       {"marker": "tee", "dash": null, "label": null},
-    "phosphorylation":  {"marker": "arrow", "dash": null, "label": "P"},
-    "ubiquitination":   {"marker": "arrow", "dash": "4,3", "label": "Ub"},
-    "binding":          {"marker": "both", "dash": null, "label": null},
-    "transport":        {"marker": "arrow", "dash": "6,4", "label": null},
-    "quantified_change": {"marker": "arrow", "dash": "2,2", "label": null},
-    "other":            {"marker": "arrow", "dash": "1,3", "label": null}
+  "transport_without_object": [
+    "入核", "出核", "\\btranslocat\\w*\\s+to\\s+the\\s+nucleus\\b"
+  ],
+  "entity_context": {
+    "complex": "(?:复合物|complex\\b|mTORC[12]|NF-?κB)",
+    "biological_process": "(?:蛋白合成|转录活性|细胞凋亡|细胞增殖|protein synthesis|transcription|apoptosis|proliferation)",
+    "gene": "(?:基因|gene\\b|mRNA|转录本|transcript|knockout|knockdown|敲除|敲低|过表达|overexpression)",
+    "protein": "(?:蛋白|protein\\b|磷酸化|泛素化|激酶|kinase|antibody|抗体|受体|receptor)",
+    "cell_type": "(?:细胞|cell\\b|neuron|macrophage|lymphocyte)"
   },
   "compartments": {
-    "extracellular": ["胞外", "extracellular", "膜外", "outside"],
-    "membrane": ["膜", "membrane", "receptor", "受体", "跨膜"],
-    "cytoplasm": ["胞质", "cytoplasm", "cytosol", "胞浆"],
-    "nucleus": ["核", "nucleus", "nuclear", "转录"]
+    "extracellular": ["胞外", "细胞外", "膜外", "extracellular", "outside cell"],
+    "membrane": ["膜", "细胞膜", "质膜", "membrane", "plasma membrane"],
+    "cytoplasm": ["胞质", "胞浆", "细胞质", "cytoplasm", "cytosol"],
+    "nucleus": ["核", "细胞核", "核内", "nucleus", "nuclear"]
   },
   "aliases": {
-    "akt1": "AKT", "pkb": "AKT", "mtorc1": "mTORC1",
-    "tumor protein p53": "TP53", "p53": "TP53"
+    "tumor protein p53": "TP53",
+    "tumour protein p53": "TP53"
   },
-  "style": {
-    "gene_font_style": "italic",
-    "protein_font_style": "normal",
-    "colors": {"activation": "#2166ac", "inhibition": "#b2182b", "phosphorylation": "#e08214",
-               "ubiquitination": "#762a83", "binding": "#1b7837", "transport": "#4393c3",
-               "quantified_change": "#666666", "other": "#999999"}
-  }
+  "direction_convention": "A activates B means from=A,to=B. A is inhibited by B means from=B,to=A. Binding is undirected. Transport to a compartment retains destination_compartment; it does not prove the source's constitutive location.",
+  "notes": "Regexes propose candidates only. Agent review must verify direction, entity identity, gene/protein form, compartments and source scope. No default compartment or biological relation may be invented."
 }
