@@ -1,0 +1,13 @@
+{
+  "relation_direction_words": {
+    "activation": ["激活", "促进", "诱导", "upregulate", "activate", "enhance", "induce", "promote"],
+    "inhibition": ["抑制", "阻断", "敲低", "敲除", "inhibit", "repress", "block", "knockdown", "knockout"],
+    "binding": ["结合", "bind", "associate", "interact"],
+    "containment": ["包含", "包括", "consist of", "contain", "comprise", "由...组成"],
+    "sequence": ["然后", "随后", "之后", "next", "then", "followed by"],
+    "causality": ["导致", "引起", "因此", "thus", "therefore", "leads to", "results in"]
+  },
+  "direction_convention": "A 激活 B 写作 from=A to=B with type=activation; 'X 被 Y 抑制' means from=Y to=X type=inhibition. 上下游: 上游 = 发出关系的一端(from), 下游 = 接收端(to)。",
+  "extra_entity_words": ["浓度", "时间", "剂量"],
+  "notes": "词表只用于候选识别；方向判断以原文语序与介词为准，存疑时保留原文证据文本交由人工/评审核对。"
+}

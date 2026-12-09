@@ -1,0 +1,37 @@
+{
+  "interaction_verbs": {
+    "activation": ["激活", "促进", "诱导", "上调", "activate", "activates", "promote", "promotes", "induce", "induces", "enhance", "enhances", "upregulate", "upregulates", "upregulated"],
+    "inhibition": ["抑制", "阻断", "敲低", "敲除", "下调", "降低", "inhibit", "inhibits", "repress", "represses", "block", "blocks", "knockdown", "knockout", "downregulate", "decrease", "decreases"],
+    "phosphorylation": ["磷酸化", "phosphorylate", "phosphorylates", "phosphorylation", "p-"],
+    "ubiquitination": ["泛素化", "ubiquitinat", "ubiquitination"],
+    "binding": ["结合", "bind", "binds", "binding", "associate", "associates", "interact", "interacts", "recruit", "recruits", "recruitment", "募集"],
+    "transport": ["转运", "转位", "入核", "translocat", "transport", "import", "export", "核转位"]
+  },
+  "edge_render": {
+    "activation":       {"marker": "arrow", "dash": null, "label": null},
+    "inhibition":       {"marker": "tee", "dash": null, "label": null},
+    "phosphorylation":  {"marker": "arrow", "dash": null, "label": "P"},
+    "ubiquitination":   {"marker": "arrow", "dash": "4,3", "label": "Ub"},
+    "binding":          {"marker": "both", "dash": null, "label": null},
+    "transport":        {"marker": "arrow", "dash": "6,4", "label": null},
+    "quantified_change": {"marker": "arrow", "dash": "2,2", "label": null},
+    "other":            {"marker": "arrow", "dash": "1,3", "label": null}
+  },
+  "compartments": {
+    "extracellular": ["胞外", "extracellular", "膜外", "outside"],
+    "membrane": ["膜", "membrane", "receptor", "受体", "跨膜"],
+    "cytoplasm": ["胞质", "cytoplasm", "cytosol", "胞浆"],
+    "nucleus": ["核", "nucleus", "nuclear", "转录"]
+  },
+  "aliases": {
+    "akt1": "AKT", "pkb": "AKT", "mtorc1": "mTORC1",
+    "tumor protein p53": "TP53", "p53": "TP53"
+  },
+  "style": {
+    "gene_font_style": "italic",
+    "protein_font_style": "normal",
+    "colors": {"activation": "#2166ac", "inhibition": "#b2182b", "phosphorylation": "#e08214",
+               "ubiquitination": "#762a83", "binding": "#1b7837", "transport": "#4393c3",
+               "quantified_change": "#666666", "other": "#999999"}
+  }
+}

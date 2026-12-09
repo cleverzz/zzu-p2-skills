@@ -1,0 +1,15 @@
+{
+  "single_column_300dpi": {
+    "width_mm": 85, "dpi": 300, "font_size_pt": 9, "axes_linewidth": 0.8,
+    "formats": ["svg", "png", "tiff"], "embed_fonts": true,
+    "note": "单栏期刊图；矢量 SVG/PDF 优先，位图 300dpi TIFF LZW"
+  },
+  "double_column_300dpi": {
+    "width_mm": 174, "dpi": 300, "font_size_pt": 9, "axes_linewidth": 0.8,
+    "formats": ["svg", "png", "tiff"], "embed_fonts": true
+  },
+  "slides_16x9": {
+    "width_mm": 254, "dpi": 150, "font_size_pt": 14, "axes_linewidth": 1.0,
+    "formats": ["svg", "png"], "embed_fonts": true
+  }
+}
