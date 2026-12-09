@@ -1,105 +1,282 @@
 #!/usr/bin/env python3
-"""Validate chart deliverables: annotation consistency + data-geometry audit.
+"""Reload source data and independently audit values, labels and real exports."""
+import argparse
+import hashlib
+import html
+import json
+import math
+import os
+import re
 
-Checks (each yields a pass/fail/warn entry in validation.json):
-  legend_vs_series   legend labels == distinct series values in source data
-  axis_labels        x/y labels present; y label carries a unit if column has one
-  svg_editable       chart.svg has real <text> and svg.fonttype != path
-  data_resample      recompute ylim from raw data; verify every mapped value is
-                     within [0, ylim_max]; null elements are flagged, not hidden
-  magnitude          profile warnings surfaced
-Exit code 0 even with fails (they are reported, not thrown away).
-"""
-import argparse, json, os, re, sys
+import numpy as np
+import pandas as pd
+
+from profile_data import load_table, unit_of
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def numeric(value):
+    try:
+        if pd.isna(value):
+            return None
+        return float(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def same(actual, expected):
+    if expected is None:
+        return actual is None or bool(pd.isna(actual))
+    a, e = numeric(actual), numeric(expected)
+    if a is not None and e is not None:
+        return math.isclose(a, e, rel_tol=1e-9, abs_tol=1e-12)
+    return str(actual) == str(expected)
+
+
+def audit_reference(reference, df, element, mapping, location):
+    problems = []
+    if not isinstance(reference, dict):
+        return problems
+    if "x" in reference or "y" in reference:
+        for axis in ("x", "y"):
+            if axis in reference:
+                problems.extend(audit_reference(reference[axis], df, element, mapping, location + "." + axis))
+        return problems
+    column = reference.get("column")
+    if not column or column not in df.columns:
+        return [location + ": missing source column %r" % column]
+    rows = reference.get("rows")
+    if rows is None and reference.get("row") is not None:
+        rows = [reference["row"]]
+    rows = rows or []
+    expected = reference.get("value")
+    if not rows:
+        if expected is not None:
+            problems.append(location + ": derived value has no source rows")
+        return problems
+    try:
+        actual = [df.iloc[int(row)][column] for row in rows]
+    except (IndexError, KeyError, TypeError, ValueError) as exc:
+        return [location + ": %s" % exc]
+    aggregation = reference.get("aggregation", "none")
+    if aggregation == "mean":
+        values = [numeric(v) for v in actual]
+        values = [v for v in values if v is not None]
+        calculated = float(np.mean(values)) if values else None
+        if not same(calculated, expected):
+            problems.append(location + ": mean mismatch source=%r mapped=%r" % (calculated, expected))
+    elif len(rows) == 1:
+        if not same(actual[0], expected):
+            problems.append(location + ": source=%r mapped=%r" % (actual[0], expected))
+    elif element.get("kind") == "box_summary":
+        values = [numeric(v) for v in actual]
+        values = [v for v in values if v is not None]
+        for label, quantile in (("q1", 25), ("median", 50), ("q3", 75)):
+            calculated = float(np.percentile(values, quantile)) if values else None
+            if not same(calculated, element.get(label)):
+                problems.append(location + ": %s mismatch" % label)
+        if element.get("n") != len(values):
+            problems.append(location + ": sample size mismatch")
+    else:
+        values = [numeric(v) for v in actual]
+        if expected is not None and not any(same(v, expected) for v in values):
+            problems.append(location + ": multi-row value is not explicitly derived")
+    return problems
+
+
+def audit_error(element, df, mapping):
+    error = element.get("error")
+    if not error:
+        return []
+    column = error.get("column")
+    rows = error.get("rows") or []
+    if not column or column not in df.columns or not rows:
+        return ["error: missing column or rows"]
+    try:
+        values = [numeric(df.iloc[int(row)][column]) for row in rows]
+    except (IndexError, KeyError, TypeError, ValueError) as exc:
+        return ["error: %s" % exc]
+    values = [v for v in values if v is not None]
+    expected = numeric(error.get("value"))
+    if column == element.get("source", {}).get("column") and mapping.get("error_type") in ("SD", "SEM") and len(values) > 1:
+        calculated = float(np.std(values, ddof=1))
+        if mapping["error_type"] == "SEM":
+            calculated /= math.sqrt(len(values))
+    else:
+        calculated = values[0] if values else None
+    if not same(calculated, expected):
+        return ["error: source=%r mapped=%r" % (calculated, expected)]
+    return []
+
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("workdir"); ap.add_argument("outdir"); ap.add_argument("--materials", default="/input")
-    a = ap.parse_args()
+    ap.add_argument("workdir")
+    ap.add_argument("outdir")
+    ap.add_argument("--materials", default="/input")
+    ap.add_argument("--styles", default=os.path.join(os.path.dirname(__file__), "..", "resources", "chart_styles.json"))
+    args = ap.parse_args()
+    spec = load(os.path.join(args.outdir, "chart_spec.json"))
+    mapping = load(os.path.join(args.outdir, "mapping.json"))
+    profile = load(os.path.join(args.workdir, "data_profile.json"))
+    styles = load(args.styles)
+    preset = styles.get(spec.get("style_preset", "single_column_300dpi"), {})
     checks = []
-
-    spec = json.load(open(os.path.join(a.outdir, "chart_spec.json"), encoding="utf-8"))
-    mapping = json.load(open(os.path.join(a.outdir, "mapping.json"), encoding="utf-8"))
-    svg_path = os.path.join(a.outdir, "chart.svg")
-
-    # 1. SVG editability
+    svg_path = os.path.join(args.outdir, "chart.svg")
+    svg = ""
     if os.path.exists(svg_path):
-        svg = open(svg_path, encoding="utf-8").read()
-        n_text = len(re.findall(r"<text\b", svg))
-        as_path = 'glyph' in svg
-        checks.append({"check": "svg_editable", "status": "pass" if n_text > 0 and not as_path else "fail",
-                       "text_elements": n_text, "text_as_path": as_path})
-    else:
-        checks.append({"check": "svg_editable", "status": "fail", "reason": "chart.svg missing"})
+        with open(svg_path, encoding="utf-8") as f:
+            svg = f.read()
+    text_count = len(re.findall(r"<text\b", svg))
+    as_path = bool(re.search(r"<glyph|<textPath", svg))
+    checks.append({"check": "svg_editable", "status": "pass" if text_count and not as_path else "fail",
+                   "text_elements": text_count, "text_as_path": as_path})
 
-    # 2. legend vs series
     data_file = mapping.get("data_file")
+    df = None
     if data_file:
-        import pandas as pd
-        df = pd.read_csv(os.path.join(a.materials, data_file)) if data_file.lower().endswith(".csv") else None
-        scol = spec.get("series")
-        if df is not None and scol and scol in df.columns:
-            svg = open(svg_path, encoding="utf-8").read() if os.path.exists(svg_path) else ""
-            missing = [str(v) for v in df[scol].dropna().unique() if str(v) not in svg]
-            checks.append({"check": "legend_vs_series", "status": "pass" if not missing else "fail",
-                           "series_in_data": sorted(map(str, df[scol].dropna().unique())), "missing_in_figure": missing})
-        else:
-            checks.append({"check": "legend_vs_series", "status": "warn",
-                           "reason": "no series column or data not reloadable; check skipped"})
-
-    # 3. axis labels and units
-    labels = {"x": spec.get("x"), "y": spec.get("y")}
-    if isinstance(labels["y"], list):  # wide format: y is placeholder; series columns carry names
-        labels["y"] = ", ".join(str(c) for c in spec.get("series_columns") or [])
-    if labels["y"] is None and spec.get("chart_type") == "heatmap":
-        labels["y"] = "(matrix rows)"
-    unit_ok = True; notes = []
-    for axis, col in labels.items():
-        if not col:
-            unit_ok = False; notes.append(f"{axis} label missing")
-            continue
-        if re.search(r"(\(|（|_unit)", str(col)):
-            notes.append(f"{axis}: unit embedded in '{col}'")
-        else:
-            notes.append(f"{axis}: no unit marker in '{col}'; verify against task statement")
-            unit_ok = False if axis == "y" else unit_ok
-    checks.append({"check": "axis_labels_units", "status": "pass" if unit_ok else "warn", "details": notes})
-
-    # 4. data resample audit (values within axis range, nulls flagged)
-    vals, nulls = [], 0
-    for e in mapping.get("elements", []):
-        src = e.get("source", {})
-        v = src.get("value")
-        if v is None and ("x" not in src):
-            nulls += 1
-        if isinstance(v, (int, float)):
-            vals.append(v)
-        if isinstance(src.get("y"), dict):
-            vv = src["y"].get("value")
-            if vv is None: nulls += 1
-            elif isinstance(vv, (int, float)): vals.append(vv)
-    if vals:
-        vmax = max(vals); vmin = min(vals)
-        checks.append({"check": "data_resample", "status": "pass",
-                       "n_values": len(vals), "min": vmin, "max": vmax,
-                       "null_elements_flagged": nulls})
+        try:
+            df = load_table(os.path.join(args.materials, data_file), spec.get("sheet_name", 0)).reset_index(drop=True)
+        except Exception as exc:
+            checks.append({"check": "source_reload", "status": "fail", "reason": str(exc)})
     else:
-        checks.append({"check": "data_resample", "status": "warn", "reason": "no numeric values mapped"})
+        checks.append({"check": "source_reload", "status": "fail", "reason": "no source data file"})
 
-    # 5. magnitude warnings from profile
-    prof_path = os.path.join(a.workdir, "data_profile.json")
-    if os.path.exists(prof_path):
-        prof = json.load(open(prof_path, encoding="utf-8"))
-        warns = [f"{t['file']}:{c['column']}" for t in prof["tables"]
+    problems = []
+    if df is not None:
+        for index, element in enumerate(mapping.get("elements", [])):
+            location = "element[%d]" % index
+            if element.get("source"):
+                problems.extend(audit_reference(element["source"], df, element, mapping, location))
+            if element.get("x_source"):
+                problems.extend(audit_reference(element["x_source"], df, element, mapping, location + ".x"))
+            problems.extend(audit_error(element, df, mapping))
+    checks.append({"check": "source_value_audit", "status": "fail" if problems else ("pass" if df is not None else "fail"),
+                   "elements_checked": len(mapping.get("elements", [])), "mismatches": problems[:50],
+                   "mismatch_count": len(problems)})
+    visible = [e for e in mapping.get("elements", []) if not e.get("skipped_null") and e.get("kind") != "box_summary"]
+    checks.append({"check": "nonempty_result", "status": "pass" if visible else "fail",
+                   "visible_elements": len(visible),
+                   "note": "All-null or empty inputs must not produce a nominally complete blank chart."})
+
+    expected_series = []
+    if spec.get("series_columns"):
+        expected_series = [str(v) for v in spec["series_columns"]]
+    elif spec.get("series") and df is not None and spec["series"] in df.columns:
+        expected_series = [str(v) for v in df[spec["series"]].dropna().unique()]
+    actual_series = sorted(set(str(e["series"]) for e in mapping.get("elements", [])
+                               if e.get("series") is not None and e.get("kind") != "box_summary"))
+    missing_series = sorted(set(expected_series) - set(actual_series))
+    svg_missing = [label for label in expected_series if html.escape(label) not in svg and label not in svg]
+    series_ok = not missing_series and not svg_missing
+    checks.append({"check": "legend_vs_series", "status": "pass" if series_ok else "fail",
+                   "series_in_data": expected_series, "series_in_mapping": actual_series,
+                   "missing_in_mapping": missing_series, "missing_in_svg": svg_missing})
+
+    labels = {"x": spec.get("x_label") or spec.get("x"),
+              "y": spec.get("y_label") or spec.get("y") or
+              ("Value" if spec.get("series_columns") else spec.get("row"))}
+    label_notes, unit_fail, unit_unknown = [], False, False
+    for axis, label in labels.items():
+        if not label:
+            unit_fail = True
+            label_notes.append("%s label missing" % axis)
+            continue
+        source_column = spec.get(axis)
+        unit = unit_of(str(source_column)) if isinstance(source_column, str) else None
+        if unit and str(unit) not in str(label):
+            unit_fail = True
+            label_notes.append("%s unit %r absent from label %r" % (axis, unit, label))
+        elif unit:
+            label_notes.append("%s unit=%s" % (axis, unit))
+        else:
+            unit_unknown = True
+            label_notes.append("%s unit not declared in source; confirm from task" % axis)
+    checks.append({"check": "axis_labels_units", "status": "fail" if unit_fail else ("warn" if unit_unknown else "pass"),
+                   "details": label_notes})
+
+    error_elements = [e for e in mapping.get("elements", []) if e.get("error")]
+    semantics = spec.get("error_description") or mapping.get("error_type")
+    semantics_known = semantics in ("SD", "SEM", "95% CI") or bool(spec.get("error_description"))
+    checks.append({"check": "error_semantics",
+                   "status": "pass" if (not error_elements or semantics_known) else "warn",
+                   "error_elements": len(error_elements), "semantics": semantics,
+                   "note": "Unknown precomputed errors must be defined from the task/source, not guessed."})
+
+    required = ["chart.svg", "chart.png", "chart.pdf"]
+    missing_exports = [name for name in required if not os.path.exists(os.path.join(args.outdir, name)) or
+                       os.path.getsize(os.path.join(args.outdir, name)) == 0]
+    pdf_path = os.path.join(args.outdir, "chart.pdf")
+    pdf_valid = False
+    if os.path.exists(pdf_path):
+        with open(pdf_path, "rb") as f:
+            pdf_valid = f.read(5) == b"%PDF-"
+    if not pdf_valid and "chart.pdf" not in missing_exports:
+        missing_exports.append("chart.pdf(invalid header)")
+    checks.append({"check": "required_exports", "status": "pass" if not missing_exports else "fail",
+                   "missing_or_invalid": missing_exports})
+    png_path = os.path.join(args.outdir, "chart.png")
+    if os.path.exists(png_path):
+        try:
+            from PIL import Image
+            with Image.open(png_path) as image:
+                width, height = image.size
+                dpi = image.info.get("dpi")
+                mode = image.mode
+            required_width = int(round(preset.get("width_mm", 85) / 25.4 * preset.get("dpi", 300)))
+            dpi_value = float(dpi[0]) if dpi else None
+            export_ok = width >= required_width - 2 and dpi_value is not None and \
+                        abs(dpi_value - preset.get("dpi", 300)) < 1 and \
+                        (preset.get("color_space") != "RGB" or mode == "RGB")
+            checks.append({"check": "png_export_parameters", "status": "pass" if export_ok else "fail",
+                           "pixel_size": [width, height], "required_width": required_width,
+                           "dpi_metadata": dpi, "color_mode": mode})
+        except Exception as exc:
+            checks.append({"check": "png_export_parameters", "status": "warn", "reason": str(exc)})
+
+    snapshot = mapping.get("source_snapshot")
+    snapshot_path = os.path.join(args.outdir, snapshot) if snapshot else None
+    snapshot_ok = bool(snapshot_path and os.path.exists(snapshot_path))
+    if snapshot_ok:
+        with open(snapshot_path, "rb") as f:
+            snapshot_ok = hashlib.sha256(f.read()).hexdigest() == mapping.get("source_sha256")
+    caption_path = os.path.join(args.outdir, "chart_caption.txt")
+    caption = ""
+    if os.path.exists(caption_path):
+        with open(caption_path, encoding="utf-8") as f:
+            caption = f.read()
+    caption_ok = bool(caption) and (not error_elements or str(semantics) in caption)
+    checks.append({"check": "reproducibility_package", "status": "pass" if snapshot_ok and caption_ok else "fail",
+                   "source_snapshot": snapshot, "snapshot_hash_verified": snapshot_ok,
+                   "caption_present": bool(caption), "caption_error_semantics_match": caption_ok})
+
+    font_reports = [r for r in mapping.get("report", []) if r.get("check") == "font"]
+    font_warning = any(r.get("warning") for r in font_reports)
+    checks.append({"check": "font_fallback", "status": "warn" if font_warning else "pass",
+                   "details": font_reports})
+    numeric_conversion = [r for r in mapping.get("report", []) if r.get("check") == "numeric_conversion"]
+    checks.append({"check": "missing_and_invalid_values", "status": "warn" if numeric_conversion else "pass",
+                   "details": numeric_conversion,
+                   "note": "Null/nonnumeric glyphs are skipped, never replaced by zero."})
+    magnitude = ["%s:%s" % (t["file"], c["column"]) for t in profile.get("tables", [])
                  for c in t.get("columns", []) if c.get("magnitude_warning")]
-        checks.append({"check": "magnitude", "status": "warn" if warns else "pass", "suspect_columns": warns})
+    checks.append({"check": "magnitude", "status": "warn" if magnitude else "pass", "suspect_columns": magnitude})
 
     out = {"case_id": spec.get("case_id", "unknown"), "checks": checks,
-           "n_fail": sum(1 for c in checks if c["status"] == "fail")}
-    p = os.path.join(a.outdir, "validation.json")
-    with open(p, "w", encoding="utf-8") as f:
+           "n_fail": sum(c["status"] == "fail" for c in checks),
+           "n_warn": sum(c["status"] == "warn" for c in checks)}
+    path = os.path.join(args.outdir, "validation.json")
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
-    print(f"wrote {p}; fails={out['n_fail']}")
+    print("wrote %s; fails=%d warnings=%d" % (path, out["n_fail"], out["n_warn"]))
+
 
 if __name__ == "__main__":
     main()

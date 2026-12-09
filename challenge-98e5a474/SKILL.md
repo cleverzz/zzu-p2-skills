@@ -1,85 +1,110 @@
 ---
 name: sci-diagram-craft
-description: 从科研材料（文字、数据表、草图描述）生成和编辑可复用的科研示意图。提供实体-关系抽取、分层 SVG 源文件构建、图例与数据映射、期刊参数导出检查的全流程。适用于机制图、流程图、结构关系示意图的生成与修改；不替代统计方法选择。
+description: 从论文、任务说明、表格或既有图稿生成和编辑科研示意图/机制图/流程图，交付可编辑 SVG、PNG/PDF、实体关系来源映射与布局/导出校验。遇到“根据材料画机制图”“编辑 figure/示意图”“保留来源和可编辑文件”时必须使用；不用于统计方法选择或艺术插画。
 ---
 
-# Sci-Diagram-Craft：科研示意图生成与编辑 Skill
+# Sci-Diagram-Craft
 
-## 用途与适用条件
+## 必须完成的实际任务
 
-本 Skill 帮助 Agent 把科研材料（论文段落、数据表、任务描述）转成**科学上可追溯、可继续编辑、导出合规**的示意图。覆盖机制图、信号通路图、实验流程图、结构关系图、概念示意图的生成与编辑。
+读取 `/input/case.json`、`/input/task.md` 和 `/input` 下全部真实材料，完成当前案例的图稿，而不是只给建议或代码。最终结果写入 `/app/output`，中间文件写入 `/app/work`。若指定 figure03 或某段正文，只画该目标范围，不把整篇论文的所有缩写堆进图中。
 
-适用：
-- 输入是真实材料（文本 / CSV / PDF 提取文本 / case.json），图必须从材料中抽取的实体与关系推导。
-- 交付要求同时包含**可编辑源文件**（分层 SVG）与**导出件**（PNG/PDF）。
-- 需要来源记录：图中每个关键元素能回到材料出处。
+科学正确性优先于模板美观：实体名、关系类型、方向、层级、数值与单位必须来自输入。不得凭领域常识补全看似合理的通路。PDF 必须用 PDF 文本工具读取；扫描图用 OCR/渲染工具查看。若输入含可编辑 SVG，应在原文件副本上做源保留编辑，不无故重绘；位图/PDF 无法恢复原图层时，在 `uncertainty` 说明。
 
-不适用：统计图表的统计方法选择、海报/封面版式设计、艺术插画、论文写作。
+## 先选择生成或源保留编辑
 
-## 核心原则（每个案例都必须遵守）
+若 `/input` 含既有 SVG 且任务是 edit/modify/adjust/编辑/修改，**不得运行 build_diagram.py 重画**，使用下方“源保留编辑”分支。只有生成新图，或源文件为不可恢复图层的位图/PDF时，才进入重建流水线。所有情况先运行 `parse_case.py`。
 
-1. **先抽取、后画图**：禁止凭领域常识补造实体名、数值、单位、时间点。图中出现的每个实体/数值必须能在抽取清单（`entities_relations.json`）中找到来源定位；抽取不到就标注为 `assumption` 并在 result.json 的 `uncertainty` 中说明。
-2. **结构正确优先于美观**：箭头方向（激活/抑制）、上下游、包含/并列关系必须与材料一致；画错关系比画得难看严重得多。方向词映射见 `resources/relation_lexicon.md`。
-3. **图例与数据严格对应**：图例项数、配色、标记必须与数据表分类一致；数据驱动重绘（改数据 → 重跑脚本 → 图同步更新）。
-4. **源文件与导出件并存**：SVG 中文字是 `<text>` 元素（可选中、可编辑），元素按语义分组（`<g id="...">`），禁止把文字转成路径。
-5. **诚实记录**：状态、来源、不确定性、修改记录写入 result.json；部分完成要写明限制，不伪造。
+## 标准生成流水线
 
-## 调用方式
-
-工作目录约定（评测沙盒）：输入在 `/input/case.json` 与 `/input/task.md`；中间产物在 `/app/work`；最终交付在 `/app/output`。
+以下命令中的 Skill 路径是评测环境的绝对路径，不依赖当前工作目录：
 
 ```bash
-# 1. 读输入，解析任务类型（mechanism / flow / structure / chart-edit）
-python3 scripts/parse_case.py /input/case.json /input/task.md --workdir /app/work
+SKILL_DIR=/skills/weekly-skill
+mkdir -p /app/work /app/output
 
-# 2. 从材料抽取实体与关系（输出抽取清单，逐项带来源定位）
-python3 scripts/extract_entities.py /app/work --materials /input
+# 1. 递归清点真实材料、约束、输出契约和源文件版本/哈希
+python3 "$SKILL_DIR/scripts/parse_case.py" /input/case.json /input/task.md --workdir /app/work
 
-# 3. 构建分层 SVG 源文件（布局 + 图例 + 标注）
-python3 scripts/build_diagram.py /app/work --out /app/output/diagram.svg
-
-# 4. 导出 PNG/PDF 并做期刊参数检查
-python3 scripts/export_check.py /app/output/diagram.svg --formats png,pdf --params resources/journal_presets.json
-
-# 5. 汇总来源记录与结构化结果
-python3 scripts/finalize.py /app/work /app/output
+# 2. 从 case/task/文本/表格/PDF 提取带原文 span 的候选
+python3 "$SKILL_DIR/scripts/extract_entities.py" /app/work --materials /input
 ```
 
-每步失败时：保留已完成产物，把错误与已尝试的修复写入 `/app/output/result.json` 的 `status` / `change_records`，不要静默跳过。
+### 科学内容复核（不可省略）
 
-## 输入输出
+打开 `/app/work/entities_relations.json`，对照原材料逐项检查后再画。若任务指定 figure03，长文档只自动选中其图注及引用段落的候选；其他段落保留为 `selected=false`，不得把全文关系混入目标图。若目标范围识别失败，Agent 必须手工定位，不能直接全选：
 
-输入：`case.json`（任务说明、材料路径、输出契约 `output_contract`）、`task.md`、材料文件（文本/CSV/PDF）。
+- `relations[]`：`from` 是作用发出端，`to` 是接收端；`A 被 B 抑制` 必须是 `from=B,to=A,type=inhibition`。激活用箭头，抑制用平头，包含用菱形，不能把并列画成上下游。
+- `entities[]`：只保留目标图需要的实体为 `selected=true`；无关缩写、参考文献编号和整篇论文中的其他机制设为 `false`。`unit_value` 默认不成为机制节点，只有确需显示在图中的源数值才设为 `true`。
+- 自动候选漏掉的关系可由 Agent 补入，但每项必须带 `evidence` 和 `source={file,span:[start,end]}`；不确定关系宁可不画并写入 `uncertainty`。允许把编辑理由追加到 `change_records`。
+- 标题写入顶层 `title`。若已有源图，记录保留、删除和修改的元素，保持原实体命名与单位。
 
-输出（写入 `/app/output`）：
-- `diagram.svg` — 分层可编辑源文件（语义分组、`<text>` 文字、内联来源注释 `<!-- src: ... -->`）。
-- `diagram.png` / `diagram.pdf` — 导出件（按目标期刊参数）。
-- `entities_relations.json` — 实体-关系清单，每项含 `source`（文件+位置）与 `confidence`。
-- `provenance.json` — 元素→来源→版本→人工确认状态映射。
-- `export_report.json` — 分辨率、尺寸、字体嵌入、线宽、色彩空间检查结果。
-- `result.json` — 按 case.json 的 `output_contract` 字段填全，含 `case_id`、`status`、`sources`、`uncertainty`、`change_records`。
+```bash
+# 3. 分层布局：前向边定层级，反馈边外侧绕行，文字自动换行，输出几何审计
+python3 "$SKILL_DIR/scripts/build_diagram.py" /app/work --out /app/output/diagram.svg
 
-## 异常处理
+# 4. 按任务指定的期刊/模板预设导出；未指定时用单栏 300dpi
+python3 "$SKILL_DIR/scripts/export_check.py" /app/output/diagram.svg \
+  --formats png,pdf --params "$SKILL_DIR/resources/journal_presets.json" \
+  --preset single_column_300dpi
 
-- 材料缺失/无法解析 → status=`blocked_material`，写明缺什么，仍输出抽取阶段已得结果。
-- 材料互相矛盾（如两处浓度不一致）→ 两处都记录，图中采用任务说明指定的一处，矛盾写入 `uncertainty`。
-- 数据表与图例不符 → 以数据表为准重绘图例，不符项写入 `change_records`。
-- 字体缺失 → 导出检查报告列出缺失字体并用回退字体（Arial/Helvetica），源文件保留字体族声明供后续替换。
-- 导出失败（无 cairosvg/rsvg）→ 保留 SVG，用 matplotlib 后备渲染 PNG，并在 export_report 标注渲染路径。
+# 5. 独立检查来源覆盖、关系漏画、方向符号、重叠、交叉和实际导出文件
+python3 "$SKILL_DIR/scripts/validate_diagram.py" /app/work /app/output
 
-## 关键方法说明
+# 6. 汇总 result.json，顶层 output_contract 字段必须填实际值
+python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
+```
 
-- **实体-关系抽取**：词典+规则（`resources/relation_lexicon.md`）识别实体（基因/蛋白/化合物/装置部件/步骤）与关系（激活/抑制/包含/并列/时序/因果），每个候选必须带原文 span 定位；LLM 可做归一化但不得新增无来源实体。
-- **布局**：分层有向布局（上游→下游纵向流，并列实体横向排布），自动避让与网格对齐，字号层级 ≥8pt（印刷后）。
-- **图例映射**：图例项直接从数据表分类列生成，配色表见 `resources/palettes.json`（色盲友好，分类数 ≤10 循环）。
-- **导出检查**：预设见 `resources/journal_presets.json`（单栏 85mm / 双栏 174mm，300dpi TIFF 或矢量 PDF，字体嵌入检查）。
+任何一步失败都要保留已有产物，修复后重跑后续步骤。不要用空白 SVG 或伪造导出状态充数。最后打开 PNG/PDF 预览检查遮挡、乱码、箭头与文字，再读 `validation.json`；存在 `fail` 时必须修复，或将 `status=partial` 并明确限制。
 
-## 限制
+## 源保留编辑分支
 
-- 抽取依赖词典与规则，未见于词表的关系类型按原文动词原文保留，不猜测语义。
-- 自动布局不保证零交叉；交叉引导线在 export_report 中计数并提示。
-- 复杂三维结构示意图建议降级为二维层级表达并注明。
+先检查 SVG 的真实元素 id 和文本，在 `/app/work/source_edit_plan.json` 写最小修改计划。每项操作必须带任务或原文的 `source={file,span:[start,end]}`；匹配数量不唯一时脚本会停止，不会猜测：
 
-## 最小调用示例
+```json
+{
+  "source_file": "figure03.svg",
+  "operations": [
+    {"op":"set_text", "id":"label-A", "text":"新标签", "source":{"file":"task.md","span":[10,20]}},
+    {"op":"set_attribute", "id":"edge-A-B", "attribute":"stroke", "value":"#b2182b", "source":{"file":"task.md","span":[21,35]}},
+    {"op":"reverse_line", "id":"edge-A-B", "source":{"file":"paper.txt","span":[100,120]}}
+  ]
+}
+```
 
-见 `resources/example_minimal.md`（示意流程，非正式案例结果）。
+`replace_text` 可按精确旧文本和 `expected` 数量替换；`recolor_marker` 按 marker id 同步箭头/平头颜色，避免红连线仍配蓝箭头。`set_attribute` 禁止修改几何属性；`reverse_line` 仅支持 line，path 需人工明确处理。编辑不得增减元素或改变 id。
+
+```bash
+python3 "$SKILL_DIR/scripts/edit_source.py" /app/work/source_edit_plan.json --materials /input --out /app/output/diagram.svg
+python3 "$SKILL_DIR/scripts/export_check.py" /app/output/diagram.svg --formats png,pdf --params "$SKILL_DIR/resources/journal_presets.json"
+python3 "$SKILL_DIR/scripts/validate_source_edit.py" /app/work /app/output --base-name diagram
+python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
+```
+
+输出额外保留 `source_original.svg`、`source_edit_plan.json` 和 `source_edit_report.json`，校验原/编辑文件的元素清单、来源证据和实际导出。
+
+## 交付物
+
+- `diagram.svg`：真实 `<text>` 与 `<tspan>`，按 title/edges/nodes/legend 及每个实体/关系分组；关键元素有 `<!-- src:file#span -->`。
+- `diagram.png`、`diagram.pdf`：实际打开过的预览/导出件；PNG 记录像素、DPI 元数据和 RGB 色彩模式。
+- `entities_relations.json`：科学内容清单，含选中状态、证据、来源、置信度与修改记录。
+- `diagram_layout.json`：节点边界、连线方向、反馈边、未解析关系、节点重叠和直线交叉计数。
+- `diagram.export_report.json`、`validation.json`：实际导出与逐项校验，不把 warn 当 pass。
+- `provenance.json`：源文件 SHA-256、源版本、图元到来源映射、复现方法。
+- `result.json`：`case_id`、`status`、`main_result`、`sources`、`uncertainty`、`change_records` 以及原 `output_contract` 的全部顶层字段。已知字段填实际路径/列表，未知字段才为 null 并解释。
+
+## 依赖与异常处理
+
+核心脚本仅需 Python 3 标准库。PDF 文本提取优先 `pdftotext`，后备 `pypdf/PyPDF2`；位图 OCR 使用环境提供的 OCR 工具。SVG 渲染优先 `cairosvg`、`rsvg-convert` 或 Inkscape，PNG 可用 ImageMagick，TIFF 转换需 Pillow。ImageMagick 的 PDF 后备是位图，必须标记 `vector_verified=false`；工具不可用时保留 SVG 并如实报导出失败，不声称已嵌入字体或完成视觉检查。
+
+- 材料缺失/不可读：输出 `status=partial`，列出具体文件和需要的操作。
+- 来源互相矛盾：保留两处证据，采用任务明确指定的一处；没有指定则不猜，列入 `uncertainty`。
+- 图例与数据不符：以源数据/任务为准，记录修改；分类颜色使用 `resources/palettes.json`。
+- 节点过多或印刷字号不足：调整布局或改用双栏预设，不通过缩到不可读来隐藏问题。
+- 自动抽取是候选，不等于科学结论；Agent 复核和原文证据是必需环节。
+
+## 方法边界与复用资源
+
+`relation_lexicon.json` 定义关系语义和方向；`journal_presets.json` 定义 85/174 mm 宽度、DPI、字号与线宽下限；`palettes.json` 提供色盲友好配色。布局使用拓扑层级和重心排序减少交叉，反馈边不参与前向层级。复杂三维结构只降级为有来源的二维关系，不虚构空间位置。
+
+最小输入、完整命令和示意输出见 `resources/example_minimal.md`；它不是正式案例答案。

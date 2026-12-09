@@ -1,84 +1,96 @@
 #!/usr/bin/env python3
-"""Profile data files under --materials into workdir/data_profile.json.
+"""Profile source tables without imputing, converting or dropping values."""
+import argparse
+import json
+import os
+import re
+import sys
 
-For each CSV/TSV/JSON/XLSX: columns, dtypes, null counts, numeric ranges,
-categorical cardinality, unit hints from column names, and a suggested
-encoding (x/y/series/facet) per column. Nothing is fabricated: missing
-values are counted, not filled.
-"""
-import argparse, json, os, re, sys
+UNIT_RE = re.compile(r"\(([^)]*)\)|（([^）]*)）|\[([^]]*)\]|【([^】]*)】")
+CAT_HINT = re.compile(r"(group|type|condition|treatment|class|label|类别|分组|处理|基因|sample|id|replicate|重复)", re.I)
 
-UNIT_RE = re.compile(r"\(([^)]*)\)|（([^）]*)）|_(unit)$", re.I)
-NUM_HINT = re.compile(r"(mean|avg|value|count|rate|ratio|conc|表达量|含量|强度|score|height|weight|时间|浓度)", re.I)
-CAT_HINT = re.compile(r"(group|type|condition|treatment|class|label|类别|分组|处理|基因|sample|id)", re.I)
 
-def unit_of(col):
-    m = UNIT_RE.search(col)
-    if m:
-        return m.group(1) or m.group(2) or m.group(3)
+def unit_of(column):
+    match = UNIT_RE.search(column)
+    if match:
+        return next((x for x in match.groups() if x), None)
     return None
 
-def profile_df(name, df):
-    cols = []
-    for c in df.columns:
-        s = df[c]
-        numeric = bool(s.dropna().map(lambda v: isinstance(v, (int, float))).all()) and s.dtype != object or \
-                  (hasattr(s, "dtype") and str(s.dtype).startswith(("int", "float")))
-        n_num = int(s.dropna().shape[0])
+
+def load_table(path, sheet_name=0):
+    import pandas as pd
+    low = path.lower()
+    if low.endswith(".csv"):
+        try:
+            return pd.read_csv(path, encoding="utf-8-sig")
+        except UnicodeDecodeError:
+            return pd.read_csv(path, encoding="gb18030")
+    if low.endswith(".tsv"):
+        return pd.read_csv(path, sep="\t", encoding="utf-8-sig")
+    if low.endswith(".json"):
+        return pd.read_json(path)
+    if low.endswith(".xlsx"):
+        return pd.read_excel(path, sheet_name=sheet_name)
+    raise ValueError("unsupported table format: %s" % path)
+
+
+def profile_df(name, df, sha256=None):
+    import pandas as pd
+    columns = []
+    for column in df.columns:
+        series = df[column]
+        numeric = pd.api.types.is_numeric_dtype(series)
+        nonnull = series.dropna()
         entry = {
-            "column": str(c),
-            "dtype": str(s.dtype),
-            "nulls": int(s.isna().sum()),
-            "unit": unit_of(str(c)),
-            "role_hint": "series" if NUM_HINT.search(str(c)) else "category" if CAT_HINT.search(str(c)) else "unknown",
+            "column": str(column), "dtype": str(series.dtype),
+            "nulls": int(series.isna().sum()), "unit": unit_of(str(column)),
+            "role_hint": "category" if CAT_HINT.search(str(column)) else ("value" if numeric else "unknown"),
         }
-        if numeric and n_num:
-            vals = s.dropna().astype(float)
-            entry.update({"min": float(vals.min()), "max": float(vals.max()),
-                          "mean": float(vals.mean()), "n_unique": int(s.nunique())})
-            if vals.max() > 0 and vals.min() >= 0 and (vals.max() / max(vals.min(), 1e-12) > 1e4):
-                entry["magnitude_warning"] = "value span > 4 orders of magnitude; check units"
+        if numeric and len(nonnull):
+            values = nonnull.astype(float)
+            entry.update({"min": float(values.min()), "max": float(values.max()),
+                          "mean": float(values.mean()), "n_unique": int(series.nunique())})
+            positive = values[values > 0]
+            if len(positive) and float(positive.max()) / float(positive.min()) > 1e4:
+                entry["magnitude_warning"] = "positive values span >4 orders of magnitude; verify units/scale"
         else:
-            entry.update({"n_unique": int(s.nunique()),
-                          "sample_values": [str(v)[:40] for v in s.dropna().unique()[:8]]})
-        cols.append(entry)
-    return {"file": name, "n_rows": int(len(df)), "columns": cols}
+            converted = pd.to_numeric(nonnull, errors="coerce")
+            if len(nonnull) and int(converted.notna().sum()) == len(nonnull):
+                entry["numeric_coercion_candidate"] = True
+            entry.update({"n_unique": int(series.nunique()),
+                          "sample_values": [str(v)[:80] for v in nonnull.unique()[:8]]})
+        columns.append(entry)
+    return {"file": name, "sha256": sha256, "n_rows": int(len(df)), "columns": columns}
+
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("workdir"); ap.add_argument("--materials", default="/input")
-    a = ap.parse_args()
-    summary = json.load(open(os.path.join(a.workdir, "case_summary.json"), encoding="utf-8"))
+    ap.add_argument("workdir")
+    ap.add_argument("--materials", default="/input")
+    args = ap.parse_args()
+    with open(os.path.join(args.workdir, "case_summary.json"), encoding="utf-8") as f:
+        summary = json.load(f)
     tables = []
     try:
-        import pandas as pd
+        import pandas  # noqa: F401
     except ImportError:
-        print("pandas unavailable; write empty profile", file=sys.stderr)
-        pd = None
-    for m in summary["materials"]:
-        if m["kind"] != "data" or pd is None:
-            continue
-        p = m["path"]; low = p.lower()
-        try:
-            if low.endswith(".csv"):
-                df = pd.read_csv(p)
-            elif low.endswith(".tsv"):
-                df = pd.read_csv(p, sep="\t")
-            elif low.endswith(".json"):
-                df = pd.read_json(p)
-            elif low.endswith(".xlsx"):
-                df = pd.read_excel(p)
-            else:
+        print("pandas unavailable; no table can be profiled", file=sys.stderr)
+    else:
+        for material in summary.get("materials", []):
+            if material.get("kind") != "data":
                 continue
-            tables.append(profile_df(m["name"], df))
-        except Exception as e:
-            tables.append({"file": m["name"], "error": str(e)})
+            try:
+                df = load_table(material["path"])
+                tables.append(profile_df(material["name"], df, material.get("sha256")))
+            except Exception as exc:
+                tables.append({"file": material["name"], "error": str(exc)})
     out = {"case_id": summary["case_id"], "tables": tables,
-           "notes": "values counted, never imputed; magnitude warnings are prompts to verify units"}
-    p = os.path.join(a.workdir, "data_profile.json")
-    with open(p, "w", encoding="utf-8") as f:
+           "notes": "Nulls are counted, not imputed. Numeric-looking strings are candidates, not silently converted."}
+    path = os.path.join(args.workdir, "data_profile.json")
+    with open(path, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)
-    print(f"wrote {p}; tables={len(tables)}")
+    print("wrote %s; tables=%d" % (path, len(tables)))
+
 
 if __name__ == "__main__":
     main()

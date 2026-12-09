@@ -1,78 +1,99 @@
 ---
 name: sci-chart-craft
-description: 从源数据表生成与编辑科研数据图表（柱状/折线/散点/箱线/热图/多面板），保证数据到图元的可回溯映射、标注校验、期刊样式与可编辑矢量导出。适用于“给数据出图、按规范调样式、改数据重绘、交付可投稿图件”的场景；不做统计方法选择。
+description: 从真实 CSV/TSV/JSON/XLSX 生成或编辑科研柱状图、折线图、散点图、箱线图、热图及分面板图，提供逐图元源行映射、数值复核、误差/单位/图例校验和可编辑 SVG/PNG/PDF。遇到“用源数据画图”“修改科研图表”“核验数值和导出”时必须使用；不代替统计检验方法选择。
 ---
 
-# Sci-Chart-Craft：科研数据图表生成与编辑 Skill
+# Sci-Chart-Craft
 
-## 用途与适用条件
+## 任务目标
 
-把**源数据表**（CSV/TSV/JSON/XLSX）变成**可投稿、可复核、可继续编辑**的数据图表，覆盖：柱状图、折线图、散点图、箱线图、热图、多面板组合图；以及“改数据/改样式后重绘”的编辑任务。
+读取 `/input/case.json`、`/input/task.md` 和真实材料，在 `/app/output` 交付实际图稿，而非只给绘图建议。所有数值来自源文件；禁止手敲、补零或根据领域标签猜数据。若任务指定数据文件、图型、期刊尺寸、面板或单位，以任务为准，不以自动推断覆盖。
 
-适用：输入含真实数据文件与任务说明（目标图型、样式规范、输出契约）；交付要求含可编辑源文件与导出件。不适用：统计检验方法选择、显著性计算（只校验标注含义是否写清）。
+已有 SVG 应在副本上保留可编辑元素并记录修改；位图无法恢复原始矢量层时明确说明。改数据或样式后必须重跑渲染和校验，不能仅改图面文字。
 
-## 核心原则
+## 先选择重建或源保留编辑
 
-1. **数值必须来自数据文件**：禁止手敲数据。每个图元（柱高、点位置、扇区角、误差线）在 `mapping.json` 中记录 `{file, sheet/column, row, value}`，从图可回溯到数据、从数据可定位到图元。
-2. **图例/轴标签与数据严格一致**：图例项 = 数据中的系列列；轴标签必须含单位（从列名或任务说明提取）；刻度量级不得自动换算而不标注。
-3. **可编辑源文件**：SVG 导出 `svg.fonttype='none'`（文字是真 `<text>`，可选中替换），同时交付 `chart_spec.json`（数据路径+编码+样式）与绘图脚本，他人改数据重跑即得同图。
-4. **中文/特殊字符**：字体回退链（见 resources），缺字体时报告列出替换项，禁止出现方框乱码不报告。
-5. **诚实记录**：`result.json` 含 status / sources / uncertainty / change_records；部分完成写明限制。
+若 `/input` 含既有 SVG 且任务只是修改标签、颜色、字体或样式，使用下方“源保留编辑”分支，不运行 `build_chart.py` 重画。若数据值、图元位置或系列映射改变，必须走正常数据流水线；不要用文本替换伪造数据更新。所有情况先运行 `parse_case.py`。
 
-## 调用方式
+## 标准数据出图流水线
 
 ```bash
-# 1. 解析案例（输出 workdir/case_summary.json）
-python3 scripts/parse_case.py /input/case.json /input/task.md --workdir /app/work
+SKILL_DIR=/skills/weekly-skill
+mkdir -p /app/work /app/output
 
-# 2. 数据画像：找数据文件、列类型、量级、缺值、建议编码（workdir/data_profile.json）
-python3 scripts/profile_data.py /app/work --materials /input
-
-# 3. 生成/更新图表规格（LLM 或人工据 profile 填写；缺失时脚本给出推断默认）
-python3 scripts/infer_spec.py /app/work --styles resources/chart_styles.json
-
-# 4. 渲染：matplotlib -> chart.svg（可编辑）+ chart.png（预览）+ mapping.json（图元溯源）
-python3 scripts/build_chart.py /app/work --outdir /app/output
-
-# 5. 标注与一致性校验（图例vs系列、轴单位、字体、SVG可编辑性、数据重抽样核对）
-python3 scripts/validate_chart.py /app/work /app/output
-
-# 6. 汇总 provenance + result.json
-python3 scripts/finalize.py /app/work /app/output
+python3 "$SKILL_DIR/scripts/parse_case.py" /input/case.json /input/task.md --workdir /app/work
+python3 "$SKILL_DIR/scripts/profile_data.py" /app/work --materials /input
+python3 "$SKILL_DIR/scripts/infer_spec.py" /app/work --styles "$SKILL_DIR/resources/chart_styles.json"
 ```
 
-编辑任务（已有图+新数据/新样式）：重复 2–6；`chart_spec.json` 中的 `data.revision` 与 `change_records` 记录每次修改。
+### 复核 chart_spec.json（不可省略）
 
-## 输入输出
+自动结果只是提案。Agent 必须对照任务和 `/app/work/data_profile.json` 检查 `/app/work/chart_spec.json`，修改后设 `reviewed=true`，并把人工/Agent 修改追加到 `change_records`。
 
-输出（`/app/output`）：
-- `chart.svg` — 可编辑矢量源文件（真文字、按面板/系列分组的 `<g>`）。
-- `chart.png` — 300dpi 预览（按目标预设尺寸）。
-- `chart_spec.json` — 数据文件路径、字段映射、图型、样式预设、版本。
-- `mapping.json` — 每个图元的源数据定位（file/column/row/value）与屏幕几何，支持双向回溯。
-- `validation.json` — 校验项逐项结果（legend_match、axis_unit、font_fallback、svg_editable、data_resample 等）。
-- `provenance.json` + `result.json` — 来源、不确定性、修改记录、output_contract 字段。
+通用字段：
 
-## 异常处理
+- `data_file`：相对 `/input` 的真实路径；`sheet_name` 可选。
+- `chart_type`：`bar` / `line` / `scatter` / `box` / `heatmap`。
+- `x`,`y`,`series`：长表字段；`series_columns`：宽表数值系列；`facet`：最多 6 个面板的分类字段。
+- `x_label`,`y_label`,`title`：按任务补全科学名称和单位，不能擅自换算量级。
+- `aggregation`：默认 `none`。同一柱有多个源行时必须由任务明确支持才可设 `mean`；禁止静默取第一行。设 `show_n=true` 可标注每柱样本量。
+- `error_column`：长表预计算误差；宽表用 `error_columns={系列列:误差列}`。散点另支持 `x_error_column`,`y_error_column`。
+- `error_type`：`SD` / `SEM` / `95% CI`；若由原始重复值计算，只有 `aggregation=mean` 且任务明确需要时才计算。含义不常见时用 `error_description` 写清，不把未知误差猜成 SD。
+- `style_preset`：`single_column_300dpi` / `double_column_300dpi` / `slides_16x9`；`formats` 默认 `['svg','png','pdf']`，可加 `tiff`。
+- 柱状图默认标注实际值（可用 `show_values=false` 关闭）；`show_n=true` 加样本量。整数时间轴用 `x_integer=true` 避免无意义的小数刻度。
+- 图例放在数据区上方，不压住点/柱。多面板标题为图例预留空间，仍须打开预览检查。
 
-- 数据缺列/空值 → 校验报告列出；空值图元跳过并在图注缺失说明，不静默补零。
-- 量级异常（如 1e8 混入 1e-3）→ 报告提示核对单位，不自动取对数。
-- 标签过长 → 自动换行/缩字号，报告记录改动。
-- 字体缺失 → 回退链：Noto Sans CJK SC → Microsoft YaHei → SimHei → DejaVu Sans；报告列出实际使用字体。
-- 导出失败 → 保留 spec+脚本，status=`export_failed`，附错误。
+热图：长表用 `row`,`x`,`heat_value`；宽表用 `series_columns`，可选 `x` 作为行标签。不超过 100 个单元格时默认标注真实值，可设 `annotate=false`。重复单元格不会静默聚合。箱线图保留原始重复值并叠加实际点； facet 图的 A/B 标签、系列颜色和源行会分别记录。
 
-## 关键方法
+```bash
+# 渲染并导出；失败时不得交付空白图或把缺值画成零
+python3 "$SKILL_DIR/scripts/build_chart.py" /app/work --outdir /app/output --materials /input
 
-- **图元映射（创新点）**：渲染时把每个 artist 与源 DataFrame 的 `(column, index)` 绑定写入 mapping.json；校验脚本独立重读数据重算几何（如柱高 = 值/ymax × 轴高），与 SVG 中的实际几何抽样比对，发现“画得像但不准”即报错。
-- **样式规则化**：期刊预设 = rcParams 集合（resources/chart_styles.json），不是一次性手工调图。
-- **数据驱动重绘**：图 = f(spec, data)；改数据重跑 build_chart.py 即同步更新，保证“改数据后图能更新”可验证。
+# 独立重读源表，核对每个值、聚合、误差、图例、单位与真实导出参数
+python3 "$SKILL_DIR/scripts/validate_chart.py" /app/work /app/output --materials /input
 
-## 限制
+python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
+```
 
-- 推断的图型/编码是默认建议，最终以任务说明为准。
-- 箱线图/误差线需要原始重复值或预计算列；缺省时降级并注明。
-- matplotlib 3.x；XLSX 依赖 openpyxl，缺失时报告并改用 CSV。
+最后必须打开 PNG 和 PDF 预览，检查中文/特殊字符、遮挡、面板对齐、图例、误差和坐标。`validation.json` 有 `fail` 时修复后重跑；确实无法完成则 `status=partial` 并列出限制。单位未由源列或任务声明时保留 warn，不编造单位。
 
-## 最小调用示例
+## 源保留编辑分支
 
-见 `resources/example_minimal.md`（示意，非正式案例结果）。
+在 `/app/work/source_edit_plan.json` 写最小计划：`source_file` 指向输入 SVG；`operations` 支持 `set_text`（按 text id）、`replace_text`（精确旧文本+expected）、`set_attribute`（按 id 修改样式）、`recolor_marker`（同步关系标记颜色）和 `reverse_line`（仅明确需要时）。每项必须有 `source={file,span:[start,end]}`。几何属性被禁止修改，避免把数值编辑伪装成样式编辑。
+
+```bash
+python3 "$SKILL_DIR/scripts/edit_source.py" /app/work/source_edit_plan.json --materials /input --out /app/output/chart.svg
+python3 "$SKILL_DIR/scripts/export_svg.py" /app/output/chart.svg --formats png,pdf --params "$SKILL_DIR/resources/chart_styles.json"
+python3 "$SKILL_DIR/scripts/validate_source_edit.py" /app/work /app/output --base-name chart
+python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
+```
+
+额外输出原图 `source_original.svg`、计划和逐项修改报告；校验元素 id、文字/形状数量、来源证据和导出件。此分支的 `mapping` 字段指向实际修改溯源报告；若需数值级映射，必须回到数据出图流水线。
+
+## 交付物
+
+- `chart.svg`：`svg.fonttype=none`，真实 `<text>`，可继续编辑。
+- `chart.png`：按预设实际像素宽度和 DPI 元数据导出，RGB 色彩；`chart.pdf`：真实 PDF，TrueType 字体设置；可选 `chart.tiff`（LZW）。
+- `chart_spec.json`：数据文件、编码、样式、聚合、误差语义、版本与修改记录。
+- `mapping.json`：每个点/柱/热图单元/箱线原始点的 `{column,row/rows,value}`，以及实际显示坐标或边界；聚合值另存 `source_values` 和 `aggregation`。
+- `validation.json`：独立源值审计、图例、轴单位、误差语义、字体、空值、SVG 可编辑性、PDF 文件头和 PNG 像素/DPI/RGB 检查。
+- `chart_caption.txt`：与图一致的图型、轴、面板、聚合、误差、样本量和源版本说明。
+- `source_data.*`：实际使用的源数据快照；`mapping.json` 和 `provenance.json` 记录其 SHA-256，校验器重新计算确认。
+- `provenance.json`：源文件 SHA-256、源版本、样式和复现方法。
+- `result.json`：`case_id`、`status`、`main_result`、`sources`、`uncertainty`、`change_records`，并将原 `output_contract` 已知字段填为真实顶层值，不再把 `editable_source/exports/mapping` 错写为 null。
+
+## 依赖与异常处理
+
+需要 Python 3、pandas、numpy、matplotlib；XLSX 需 openpyxl；PNG/TIFF 的 RGB 与 LZW 处理需 Pillow。字体现有回退为 Noto Sans CJK SC → Microsoft YaHei → SimHei → PingFang SC → DejaVu Sans，实际使用字体写入报告。
+
+- 缺列、无法读取、无可用数值列、重复柱但未指定聚合、重复热图单元格：停止错误渲染，保留 spec/profile，并明确需要人工决定的字段。
+- 空值和非法数值：跳过对应图元并报告；绝不填零。
+- 超过 4 个数量级：提示核对单位/尺度，不自动取对数。
+- 长标签：换行或旋转；多面板拥挤时按任务改用双栏，不隐藏内容。
+- 导出失败：保留可编辑源文件和 spec，`status=partial`，不得伪造文件头或检查结论。
+
+## 方法与边界
+
+样式集中在 `resources/chart_styles.json`；配色使用色盲友好序列。校验器不读取渲染器的自报结论作为真值，而是重新加载源表并重算均值、SD/SEM、箱线四分位数及误差列。 Skill 不负责判断统计检验是否适当，不自动生成显著性星号。
+
+最小示例见 `resources/example_minimal.md`，仅说明接口，不是正式案例答案。

@@ -1,6 +1,6 @@
 # 最小调用示例（示意，非正式案例结果）
 
-输入：`/input/case.json`、`/input/task.md`、`/input/growth.csv`：
+输入 `/input/growth.csv`：
 
 ```csv
 day,control,treatment
@@ -10,10 +10,12 @@ day,control,treatment
 3,1.9,2.8
 ```
 
-执行六步命令（见 SKILL.md「调用方式」）。`infer_spec.py` 识别 `day` 为时间列，提议折线图、`x=day`、双系列 `control/treatment`；若任务说明指定柱状图，改 `chart_spec.json` 后重跑 4–6 并记录 change_records。
+执行 `SKILL.md` 的六步流水线。`infer_spec.py` 提议 `chart_type=line`、`x=day`、`series_columns=[control,treatment]`。Agent 复核任务后设 `reviewed=true`；若任务指定其他图型、标签或单位，先修改 spec 再渲染。
 
 示意输出：
-- `chart.svg`（文字为真 `<text>`，可编辑）、`chart.png`（300dpi，85mm 宽）
-- `mapping.json`：8 个点的 `{column, row, value}` 定位
-- `validation.json`：`legend_vs_series=pass`（两系列均在图中）、`axis_labels_units=warn`（列名无单位标注，需按任务说明核对）
-- `result.json`：`status=complete_with_warnings`
+
+- `chart.svg`：真实 `<text>`，可编辑；`chart.png`：85mm 宽、300dpi、RGB；`chart.pdf`：实际 PDF 文件。`day` 是整数时间轴，不显示 0.5 天刻度。
+- `source_data.csv` 和 `chart_caption.txt`：保留源数据快照、SHA-256 及与实际图一致的图注。
+- `mapping.json`：8 个点均有 `x/y` 的 `{column,row,value}` 和实际 `display_xy`。
+- `validation.json`：8 个源值逐项核对，图例包含 control/treatment，三种必需导出存在。源列和任务都未声明 y 单位时，`axis_labels_units=warn`，不得猜单位。
+- `result.json`：顶层 `editable_source=chart.svg`，`exports=[chart.svg,chart.png,chart.pdf]`，`mapping=mapping.json`，状态如实反映检查结果。

@@ -1,0 +1,70 @@
+#!/usr/bin/env python3
+"""Validate an evidence-bound source-preserving SVG edit and its real exports."""
+import argparse
+import json
+import os
+import re
+import xml.etree.ElementTree as ET
+
+
+def load(path):
+    try:
+        with open(path, encoding="utf-8") as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("workdir")
+    ap.add_argument("outdir")
+    ap.add_argument("--base-name", default="diagram")
+    args = ap.parse_args()
+    summary = load(os.path.join(args.workdir, "case_summary.json"))
+    report = load(os.path.join(args.outdir, "source_edit_report.json"))
+    export = load(os.path.join(args.outdir, args.base_name + ".export_report.json"))
+    svg_path = os.path.join(args.outdir, args.base_name + ".svg")
+    checks = []
+    try:
+        ET.parse(svg_path)
+        valid = True
+        reason = None
+    except Exception as exc:
+        valid, reason = False, str(exc)
+    checks.append({"check": "valid_editable_svg", "status": "pass" if valid else "fail", "reason": reason})
+    operations = report.get("operations", [])
+    unsourced = [i for i, op in enumerate(operations) if not op.get("source", {}).get("file") or
+                 not isinstance(op.get("source", {}).get("span"), list)]
+    checks.append({"check": "edit_source_evidence", "status": "pass" if operations and not unsourced else "fail",
+                   "operations": len(operations), "unsourced": unsourced})
+    preservation = report.get("source_preservation", {})
+    original_exists = os.path.exists(os.path.join(args.outdir, "source_original.svg"))
+    preserved = original_exists and preservation.get("ids_unchanged") and \
+                all(preservation.get("before", {}).get(k) == preservation.get("after", {}).get(k)
+                    for k in ("text_nodes", "paths", "lines", "rects"))
+    checks.append({"check": "source_preservation", "status": "pass" if preserved else "fail",
+                   "original_copy_present": original_exists, "details": preservation})
+    if os.path.exists(svg_path):
+        text = open(svg_path, encoding="utf-8").read()
+        editable = len(re.findall(r"<text\b", text)) > 0
+    else:
+        editable = False
+    checks.append({"check": "editable_text", "status": "pass" if editable else "fail"})
+    exports = {e.get("format"): e for e in export.get("exports", [])}
+    missing = [fmt for fmt in ("png", "pdf") if exports.get(fmt, {}).get("status") != "ok"]
+    checks.append({"check": "required_exports", "status": "pass" if not missing else "fail",
+                   "missing_or_failed": missing})
+    checks.append({"check": "journal_parameters", "status": "warn" if export.get("warnings") else "pass",
+                   "warnings": export.get("warnings", [])})
+    out = {"case_id": summary.get("case_id", "unknown"), "checks": checks,
+           "n_fail": sum(c["status"] == "fail" for c in checks),
+           "n_warn": sum(c["status"] == "warn" for c in checks)}
+    path = os.path.join(args.outdir, "validation.json")
+    with open(path, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=2)
+    print("wrote %s; fails=%d warnings=%d" % (path, out["n_fail"], out["n_warn"]))
+
+
+if __name__ == "__main__":
+    main()

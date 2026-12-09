@@ -1,80 +1,191 @@
 #!/usr/bin/env python3
-"""Infer or merge chart_spec.json from data_profile.json + case task text.
-
-Prefers an existing workdir/chart_spec.json (agent/human-authored; keep it,
-only bump revision). Otherwise builds a conservative default:
-  chart_type: bar (long-form) | line (time-ish) | heatmap (matrix-like)
-  x: first category column; y: first numeric column; series: second category
-Writes workdir/chart_spec.json. Inference is a *proposal*; the task statement
-overrides it, and the final choice must be recorded in change_records.
-"""
-import argparse, json, os, re, sys
+"""Propose a chart spec from the task and data profile; agent review is required."""
+import argparse
+import json
+import os
+import re
 
 TIME_HINT = re.compile(r"(time|day|week|month|year|小时|天|周|月|时间)", re.I)
+ERROR_HINT = re.compile(r"(?:^|[_\s])(sd|sem|se|std|stderr|ci95|error|err)(?:$|[_\s])|误差|标准差|标准误", re.I)
 
-def pick(table):
-    cats = [c for c in table["columns"] if "min" not in c and c["nulls"] < table["n_rows"]]
-    nums = [c for c in table["columns"] if "min" in c]
+
+def error_semantics(column):
+    match = ERROR_HINT.search(column)
+    value = match.group(1).lower() if match and match.group(1) else ""
+    if value in ("sd", "std"):
+        return "SD"
+    if value in ("sem", "se", "stderr"):
+        return "SEM"
+    if value == "ci95":
+        return "95% CI"
+    return "precomputed error" if match else None
+
+
+def requested_type(text):
+    patterns = [
+        ("box", r"箱线图|箱式图|box\s*plot|boxplot"),
+        ("heatmap", r"热图|heatmap|heat\s*map"),
+        ("scatter", r"散点图|scatter"),
+        ("line", r"折线图|曲线图|line\s*chart|line\s*plot"),
+        ("bar", r"柱状图|条形图|柱图|bar\s*chart|bar\s*plot"),
+    ]
+    for name, pattern in patterns:
+        if re.search(pattern, text, re.I):
+            return name
+    return None
+
+
+def mark_integer_axis(spec, table):
+    xcol = spec.get("x")
+    column = next((c for c in table["columns"] if c["column"] == xcol), None)
+    if column and column.get("dtype", "").startswith("int") and TIME_HINT.search(xcol or ""):
+        spec["x_integer"] = True
+    return spec
+
+
+def pick(table, task_text):
+    columns = table["columns"]
+    nums_all = [c for c in columns if "min" in c]
+    nums = [c for c in nums_all if not ERROR_HINT.search(c["column"])]
+    errors = [c for c in nums_all if ERROR_HINT.search(c["column"])]
+    cats = [c for c in columns if "min" not in c and c["nulls"] < table["n_rows"]]
     if not nums:
         return None
-    wide = not cats and len(nums) >= 2  # wide format: x column + series-per-column
-    spec = {"data_file": table["file"], "chart_type": "bar",
-            "x": None, "y": None, "series": None, "facet": None}
+    explicit = requested_type(task_text)
+    spec = {"data_file": table["file"], "chart_type": explicit or "bar",
+            "x": None, "y": None, "series": None, "facet": None,
+            "aggregation": "mean" if re.search(r"mean|average|均值|平均", task_text, re.I) else "none",
+            "formats": ["svg", "png", "pdf"], "change_records": []}
+
+    if explicit == "heatmap":
+        spec["chart_type"] = "heatmap"
+        if len(cats) >= 2:
+            row_match = re.search(r"([A-Za-z_][\w]*)\s+as\s+rows|([A-Za-z_][\w]*)\s*(?:作为|为)\s*行", task_text, re.I)
+            col_match = re.search(r"([A-Za-z_][\w]*)\s+as\s+columns|([A-Za-z_][\w]*)\s*(?:作为|为)\s*列", task_text, re.I)
+            row_name = next((g for g in row_match.groups() if g), None) if row_match else None
+            col_name = next((g for g in col_match.groups() if g), None) if col_match else None
+            row_cat = next((c for c in cats if c["column"] == row_name), cats[0])
+            x_cat = next((c for c in cats if c["column"] == col_name), cats[1] if row_cat is cats[0] else cats[0])
+            spec.update({"x": x_cat["column"], "row": row_cat["column"],
+                         "heat_value": nums[0]["column"]})
+        else:
+            spec["x"] = cats[0]["column"] if cats else None
+            spec["series_columns"] = [c["column"] for c in nums]
+        return mark_integer_axis(spec, table)
+
+    if explicit == "scatter" and len(nums) >= 2:
+        spec.update({"x": nums[0]["column"], "y": nums[1]["column"]})
+        if cats:
+            spec["series"] = cats[0]["column"]
+        return mark_integer_axis(spec, table)
+
+    if explicit == "box":
+        if cats:
+            spec.update({"x": cats[0]["column"], "y": nums[0]["column"]})
+            if len(cats) > 1 and cats[1].get("n_unique", 99) <= 12:
+                spec["series"] = cats[1]["column"]
+            if len(cats) > 2 and cats[2].get("n_unique", 99) <= 6:
+                spec["facet"] = cats[2]["column"]
+        else:
+            spec["series_columns"] = [c["column"] for c in nums]
+        return mark_integer_axis(spec, table)
+
+    time_numeric = next((c for c in nums if TIME_HINT.search(c["column"])), None)
+    wide = not cats and len(nums) >= 2
     if wide:
-        xcol = next((c["column"] for c in nums if TIME_HINT.search(c["column"])), nums[0]["column"])
+        xcol = time_numeric["column"] if time_numeric else nums[0]["column"]
         spec["x"] = xcol
-        spec["y"] = nums  # placeholder; series_columns carries the series
         spec["series_columns"] = [c["column"] for c in nums if c["column"] != xcol]
-        if TIME_HINT.search(xcol):
+        spec["y"] = None
+        if not explicit and time_numeric:
             spec["chart_type"] = "line"
     else:
         spec["y"] = nums[0]["column"]
         if cats:
-            spec["x"] = cats[0]["column"]
-            if len(cats) >= 2 and cats[1]["n_unique"] and cats[1]["n_unique"] <= 12:
-                spec["series"] = cats[1]["column"]
-        for c in cats:
-            if c["column"] and TIME_HINT.search(c["column"]):
+            time_cat = next((c for c in cats if TIME_HINT.search(c["column"])), None)
+            spec["x"] = (time_cat or cats[0])["column"]
+            other_cats = [c for c in cats if c["column"] != spec["x"]]
+            if other_cats and other_cats[0].get("n_unique", 99) <= 12:
+                spec["series"] = other_cats[0]["column"]
+            if len(other_cats) > 1 and other_cats[1].get("n_unique", 99) <= 6:
+                spec["facet"] = other_cats[1]["column"]
+            if not explicit and (time_cat or time_numeric):
                 spec["chart_type"] = "line"
-                spec["x"] = c["column"]
-                break
-    # matrix-like: one category + many numerics
-    if not wide and len(nums) >= 4:
-        spec["chart_type"] = "heatmap"
-        spec["y"] = None
-    return spec
+        elif len(nums) >= 2:
+            spec["x"] = nums[1]["column"] if nums[0] is time_numeric else nums[0]["column"]
+            if spec["x"] == spec["y"] and len(nums) > 1:
+                spec["y"] = nums[1]["column"]
+        elif len(nums) >= 4:
+            spec["chart_type"] = "heatmap"
+            spec["series_columns"] = [c["column"] for c in nums]
+            spec["y"] = None
+
+    if spec.get("y"):
+        yname = spec["y"]
+        match = next((c["column"] for c in errors if
+                      re.sub(ERROR_HINT, "", c["column"]).strip("_ ") ==
+                      re.sub(ERROR_HINT, "", yname).strip("_ ")), None)
+        if match is None and len(errors) == 1:
+            match = errors[0]["column"]
+        if match:
+            spec["error_column"] = match
+            spec["error_type"] = error_semantics(match)
+    if spec.get("series_columns"):
+        mapping = {}
+        for ycol in spec["series_columns"]:
+            base = re.sub(r"[_\s]+$", "", ycol)
+            for error in errors:
+                ecol = error["column"]
+                if ecol.lower().startswith(base.lower() + "_") or ecol.lower().endswith("_" + base.lower()):
+                    mapping[ycol] = ecol
+                    if error_semantics(ecol):
+                        spec["error_type"] = error_semantics(ecol)
+        if mapping:
+            spec["error_columns"] = mapping
+    return mark_integer_axis(spec, table)
+
 
 def main():
     ap = argparse.ArgumentParser()
-    ap.add_argument("workdir"); ap.add_argument("--styles", default=None)
-    a = ap.parse_args()
-    w = a.workdir
-    spec_path = os.path.join(w, "chart_spec.json")
+    ap.add_argument("workdir")
+    ap.add_argument("--styles", default=None)
+    args = ap.parse_args()
+    spec_path = os.path.join(args.workdir, "chart_spec.json")
     if os.path.exists(spec_path):
-        spec = json.load(open(spec_path, encoding="utf-8"))
-        spec["revision"] = int(spec.get("revision", 1)) + 1
-        json.dump(spec, open(spec_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-        print(f"kept existing spec, revision={spec['revision']}")
+        with open(spec_path, encoding="utf-8") as f:
+            spec = json.load(f)
+        print("kept agent/human-reviewed spec; revision=%s" % spec.get("revision", 1))
         return
-    prof = json.load(open(os.path.join(w, "data_profile.json"), encoding="utf-8"))
+    with open(os.path.join(args.workdir, "case_summary.json"), encoding="utf-8") as f:
+        summary = json.load(f)
+    with open(os.path.join(args.workdir, "data_profile.json"), encoding="utf-8") as f:
+        profile = json.load(f)
+    task_text = (summary.get("task_text") or "") + "\n" + (summary.get("case_text") or "")
+    candidates = sorted((t for t in profile["tables"] if not t.get("error") and t.get("n_rows")),
+                        key=lambda t: (t["file"] in task_text or os.path.splitext(os.path.basename(t["file"]))[0] in task_text,
+                                       sum("min" in c for c in t["columns"]), t["n_rows"]), reverse=True)
     spec = None
-    for t in prof["tables"]:
-        if t.get("error") or not t.get("n_rows"):
-            continue
-        spec = pick(t)
+    for table in candidates:
+        spec = pick(table, task_text)
         if spec:
             break
     if spec is None:
         spec = {"data_file": None, "chart_type": None, "x": None, "y": None,
-                "error": "no plottable table found; agent must author spec manually"}
+                "error": "no plottable table found; agent must author chart_spec.json"}
+    spec["case_id"] = summary["case_id"]
     spec.setdefault("revision", 1)
     spec["inferred"] = True
-    spec["note"] = "inferred default; override per task statement and record in change_records"
-    if a.styles and os.path.exists(a.styles):
-        styles = json.load(open(a.styles, encoding="utf-8"))
+    spec["change_records"] = spec.get("change_records", []) + [
+        {"revision": spec["revision"], "action": "inference",
+         "note": "Proposal only; agent must verify chart type, fields, units, aggregation and error semantics against the task."}]
+    if args.styles and os.path.exists(args.styles):
+        with open(args.styles, encoding="utf-8") as f:
+            styles = json.load(f)
         spec["style_preset"] = "single_column_300dpi" if "single_column_300dpi" in styles else list(styles)[0]
-    json.dump(spec, open(spec_path, "w", encoding="utf-8"), ensure_ascii=False, indent=2)
-    print(f"wrote {spec_path}; type={spec.get('chart_type')}")
+    with open(spec_path, "w", encoding="utf-8") as f:
+        json.dump(spec, f, ensure_ascii=False, indent=2)
+    print("wrote %s; type=%s data=%s" % (spec_path, spec.get("chart_type"), spec.get("data_file")))
+
 
 if __name__ == "__main__":
     main()
