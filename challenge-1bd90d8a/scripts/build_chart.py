@@ -468,7 +468,7 @@ def finalize_geometry(mapping):
                 element["display_xy"] = None
 
 
-def main():
+def render():
     ap = argparse.ArgumentParser()
     ap.add_argument("workdir")
     ap.add_argument("--outdir", required=True)
@@ -476,6 +476,11 @@ def main():
     ap.add_argument("--styles", default=os.path.join(os.path.dirname(__file__), "..", "resources", "chart_styles.json"))
     args = ap.parse_args()
     os.makedirs(args.outdir, exist_ok=True)
+    for name in ("chart.svg", "chart.png", "chart.pdf", "chart.tiff", "mapping.json",
+                 "validation.json", "chart_caption.txt", "chart_spec.json"):
+        path = os.path.join(args.outdir, name)
+        if os.path.isfile(path):
+            os.remove(path)
     with open(os.path.join(args.workdir, "chart_spec.json"), encoding="utf-8") as f:
         spec = json.load(f)
     with open(args.styles, encoding="utf-8") as f:
@@ -624,6 +629,47 @@ def main():
         json.dump(mapping, f, ensure_ascii=False, indent=2)
     print("wrote %s; elements=%d exports=%s" %
           (os.path.join(args.outdir, "chart.svg"), len(mapping["elements"]), ",".join(written)))
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("workdir")
+    ap.add_argument("--outdir", required=True)
+    args, _ = ap.parse_known_args()
+    try:
+        render()
+    except Exception as exc:
+        os.makedirs(args.outdir, exist_ok=True)
+        spec_path = os.path.join(args.workdir, "chart_spec.json")
+        try:
+            with open(spec_path, encoding="utf-8") as f:
+                spec = json.load(f)
+        except (OSError, ValueError):
+            spec = {}
+        mapping_path = os.path.join(args.outdir, "mapping.json")
+        try:
+            with open(mapping_path, encoding="utf-8") as f:
+                mapping = json.load(f)
+        except (OSError, ValueError):
+            mapping = {}
+        mapping.update({"case_id": spec.get("case_id", "unknown"),
+                        "data_file": spec.get("data_file"), "chart_type": spec.get("chart_type"),
+                        "error": str(exc), "exception_type": type(exc).__name__, "status": "partial"})
+        mapping.setdefault("elements", [])
+        mapping.setdefault("report", [])
+        mapping.setdefault("warnings", [])
+        with open(mapping_path, "w", encoding="utf-8") as f:
+            json.dump(mapping, f, ensure_ascii=False, indent=2)
+        spec["render_error"] = str(exc)
+        with open(os.path.join(args.outdir, "chart_spec.json"), "w", encoding="utf-8") as f:
+            json.dump(spec, f, ensure_ascii=False, indent=2)
+        validation = {"case_id": spec.get("case_id", "unknown"),
+                      "checks": [{"check": "render", "status": "fail", "reason": str(exc),
+                                  "exception_type": type(exc).__name__}],
+                      "n_fail": 1, "n_warn": 0}
+        with open(os.path.join(args.outdir, "validation.json"), "w", encoding="utf-8") as f:
+            json.dump(validation, f, ensure_ascii=False, indent=2)
+        print("render failed; honest partial artifacts retained: %s" % exc)
 
 
 if __name__ == "__main__":

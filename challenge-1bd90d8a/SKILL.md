@@ -86,7 +86,7 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 
 需要 Python 3、pandas、numpy、matplotlib；XLSX 需 openpyxl；PNG/TIFF 的 RGB 与 LZW 处理需 Pillow。字体现有回退为 Noto Sans CJK SC → Microsoft YaHei → SimHei → PingFang SC → DejaVu Sans，实际使用字体写入报告。
 
-- 缺列、无法读取、无可用数值列、重复柱但未指定聚合、重复热图单元格：停止错误渲染，保留 spec/profile，并明确需要人工决定的字段。
+- 缺列、无法读取、无可用数值列、重复柱但未指定聚合、重复热图单元格：停止错误渲染，保留 spec/profile，并明确需要人工决定的字段。`build_chart.py` 会写出带异常类型的 `mapping.json` 和失败 `validation.json`，而不是未捕获退出；随后运行 `finalize.py` 留下 `status=partial`，并避免使用上一次渲染的旧图。
 - 空值和非法数值：跳过对应图元并报告；绝不填零。
 - 超过 4 个数量级：提示核对单位/尺度，不自动取对数。
 - 长标签：换行或旋转；多面板拥挤时按任务改用双栏，不隐藏内容。

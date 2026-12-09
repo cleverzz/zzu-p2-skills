@@ -21,6 +21,16 @@ def error_semantics(column):
     return "precomputed error" if match else None
 
 
+def wants_mean(text):
+    positive = re.search(r"mean|average|均值|平均", text, re.I)
+    negated = re.search(
+        r"(?:do\s+not|don't|never|not)\s+(?:\w+\s+){0,3}(?:mean|average)|"
+        r"aggregation\s+(?:is\s+)?not\s+specified|"
+        r"(?:禁止|不得|不要|不可|不能|无需|未指定|未说明).{0,8}(?:mean|average|平均|均值|聚合)|"
+        r"不(?:进行|做|允许|要求)?(?:取|计算|使用)?(?:平均|均值)", text, re.I)
+    return bool(positive and not negated)
+
+
 def requested_type(text):
     patterns = [
         ("box", r"箱线图|箱式图|box\s*plot|boxplot"),
@@ -54,7 +64,7 @@ def pick(table, task_text):
     explicit = requested_type(task_text)
     spec = {"data_file": table["file"], "chart_type": explicit or "bar",
             "x": None, "y": None, "series": None, "facet": None,
-            "aggregation": "mean" if re.search(r"mean|average|均值|平均", task_text, re.I) else "none",
+            "aggregation": "mean" if wants_mean(task_text) else "none",
             "formats": ["svg", "png", "pdf"], "change_records": []}
 
     if explicit == "heatmap":
