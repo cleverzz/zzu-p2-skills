@@ -1,0 +1,15 @@
+{
+  "connection_verbs": ["连接", "接入", "通过", "经", "通向", "流入", "进入", "通入", "接到", "连到", "feeds into", "connects to", "flows into", "linked to", "attached to"],
+  "flow_direction": {
+    "forward": ["流入", "进入", "通入", "feeds into", "flows into", "inlet"],
+    "back": ["回流", "循环", "返回", "recycle", "loop back"]
+  },
+  "parallel_markers": ["同时", "并行", "meanwhile", "in parallel"],
+  "loop_markers": ["回流", "循环", "重复", "repeat", "recycle"],
+  "terminal_markers": ["结束", "终止", "until"],
+  "part_kinds": {
+    "instrument": ["仪", "泵", "阀", "釜", "塔", "炉", "泵", "泵", "pump", "valve", "reactor", "column", "furnace", "sensor", "detector", "色谱", "光谱"],
+    "container": ["瓶", "罐", "槽", "储", "tank", "vessel", "bottle", "reservoir"],
+    "stage": ["阶段", "step", "stage", "phase", "里程碑", "milestone"]
+  }
+}

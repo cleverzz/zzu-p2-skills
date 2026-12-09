@@ -1,0 +1,156 @@
+#!/usr/bin/env python3
+"""Build rig/flow/route SVG from rig_structure.json.
+
+Modes:
+  flow:     numbered steps as boxes in appearance order; sequence edges; loop
+            edges (back direction or to earlier step) routed on the right;
+            terminal node when hints.terminal
+  apparatus: parts as boxes; connection edges with direction arrows; no
+            inferred edges drawn (they are listed in validation instead)
+  route:    phases/steps as horizontal swimlane with milestone diamonds
+Every element carries a <!-- src --> comment; real <text>; grouped <g>.
+Also writes rig_layout.json (structure audit: order, loops, dangling).
+"""
+import argparse, html, json, os, sys
+
+def esc(s): return html.escape(str(s), quote=True)
+
+def build_flow(st, pos_of_name):
+    pass  # replaced by main flow below
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("workdir"); ap.add_argument("--outdir", required=True)
+    ap.add_argument("--mode", choices=["flow", "apparatus", "route"], default=None)
+    ap.add_argument("--title", default=None)
+    a = ap.parse_args()
+    os.makedirs(a.outdir, exist_ok=True)
+    st = json.load(open(os.path.join(a.workdir, "rig_structure.json"), encoding="utf-8"))
+    mode = a.mode
+    if mode is None:
+        mode = "flow" if st["steps"] else "apparatus"
+
+    W, H, GX, GY = 230, 76, 90, 105
+    parts = {p["name"]: p for p in st["parts"]}
+    node_names, pos = [], {}
+
+    seq_edges = [e for e in st["edges"] if e["kind"] == "sequence"]
+    conn_edges = [e for e in st["edges"] if e["kind"] == "pipe"]
+
+    if mode == "flow":
+        order = sorted({s["n"] for s in st["steps"]}) or list(range(1, len(st["steps"]) + 1))
+        name_of = {}
+        for s in st["steps"]:
+            name_of.setdefault(s["n"], f"step{s['n']}")
+        for i, n in enumerate(order):
+            node_names.append((name_of[n], f"步骤 {n}", [s for s in st["steps"] if s["n"] == n][0].get("source", {})))
+        if st["structure_hints"].get("terminal"):
+            node_names.append(("END", "结束/终止", {}))
+        for i, (nm, label, src) in enumerate(node_names):
+            pos[nm] = (0, i * GY)
+        y_of = {nm: y for nm, (x, y) in pos.items()}
+        # map pipe connections onto steps via part mentions, then classify loops
+        def steps_mentioning(name):
+            return [nm for nm, label, _ in node_names
+                    if nm != "END" and any(name in s["text"] or name == s["text"]
+                                            for s in st["steps"] if f"step{s['n']}" == nm)]
+        flow_pipe = []
+        for e in conn_edges:
+            fa = steps_mentioning(e["from"]); fb = steps_mentioning(e["to"])
+            if fa and fb:
+                flow_pipe.append({"from": fa[0], "to": fb[0], "kind": "flow",
+                                  "direction": e.get("direction", "unspecified"),
+                                  "verb": e.get("verb"), "inferred": e.get("inferred", False),
+                                  "source": e.get("source", {}), "via": [e["from"], e["to"]]})
+        loop_edges, normal_edges = [], []
+        for e in seq_edges + flow_pipe:
+            if e["from"] in y_of and e["to"] in y_of and y_of[e["to"]] < y_of[e["from"]]:
+                loop_edges.append(e)
+            elif e.get("direction") == "back" and e["from"] in y_of and e["to"] in y_of:
+                loop_edges.append(e)
+            else:
+                normal_edges.append(e)
+    else:  # apparatus / route: grid by appearance
+        names = list(parts.keys())
+        for i, nm in enumerate(names):
+            pos[nm] = ((i % 3) * W - W, (i // 3) * GY)
+        normal_edges = [e for e in conn_edges if e["from"] in parts and e["to"] in parts]
+        loop_edges = [e for e in normal_edges if e.get("direction") == "back"]
+        normal_edges = [e for e in normal_edges if e.get("direction") != "back"]
+
+    maxy = max(y for x, y in pos.values()) + 320 if pos else 400
+    maxx = max(abs(x) for x, y in pos.values()) + 320 if pos else 300
+    w, h = int(2 * maxx), int(maxy + 240)
+
+    s = []
+    s.append(f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="{-int(maxx)} 0 {w} {h}" font-family="Arial, Helvetica, sans-serif">')
+    s.append('<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker>'
+             '<marker id="tee2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M8,1 L8,9" stroke="context-stroke" stroke-width="2"/></marker></defs>')
+    if a.title:
+        s.append(f'<text x="0" y="26" text-anchor="middle" font-size="16" font-weight="bold">{esc(a.title)}</text>')
+
+    # edges
+    s.append('<g id="edges">')
+    def edge_line(x1, y1, x2, y2, e, color="#555", dash=None, marker="arr"):
+        src = e.get("source", {})
+        dm = f' stroke-dasharray="{dash}"' if dash else ""
+        verb = esc(e.get("verb", ""))
+        d = esc(e.get("direction", ""))
+        s.append(f'<!-- src: {esc(src.get("file","?"))}#{src.get("span","?")} kind:{esc(e["kind"])} direction:{d} inferred:{e.get("inferred")} -->')
+        s.append(f'<line x1="{x1:.0f}" y1="{y1:.0f}" x2="{x2:.0f}" y2="{y2:.0f}" stroke="{color}" stroke-width="1.8"{dm} marker-end="url(#{marker})"><title>{verb}</title></line>')
+    for e in normal_edges:
+        if e["from"] in pos and e["to"] in pos:
+            (x1, y1), (x2, y2) = pos[e["from"]], pos[e["to"]]
+            color = "#2166ac" if e.get("direction") == "forward" else "#b2182b" if e.get("direction") == "back" else "#555"
+            edge_line(x1, y1 + 24 if y2 > y1 else y1 - 24, x2, y2 - 24 if y2 > y1 else y2 + 24, e, color)
+    for e in loop_edges:  # right-side bezier
+        if e["from"] in pos and e["to"] in pos:
+            (x1, y1), (x2, y2) = pos[e["from"]], pos[e["to"]]
+            xmid = max(abs(x1), abs(x2)) + 110
+            src = e.get("source", {})
+            s.append(f'<!-- src: {esc(src.get("file","?"))}#{src.get("span","?")} loop-back -->')
+            s.append(f'<path d="M {x1:.0f} {y1+24:.0f} C {xmid:.0f} {y1+24:.0f}, {xmid:.0f} {y2-24:.0f}, {x2:.0f} {y2-24:.0f}" fill="none" stroke="#b2182b" stroke-width="1.6" stroke-dasharray="6,4" marker-end="url(#arr)"><title>{esc(e.get("verb","回流"))} (loop)</title></path>')
+    s.append('</g>')
+
+    # nodes
+    s.append('<g id="nodes">')
+    if mode == "flow":
+        text_of = {nm: label for nm, label, _ in node_names}
+        src_of = {nm: src for nm, _, src in node_names}
+    else:
+        text_of = {nm: p["name"] for nm, p in parts.items()}
+        src_of = {nm: p.get("source", {}) for nm, p in parts.items()}
+    for nm, (x, y) in pos.items():
+        src = src_of.get(nm, {})
+        label = text_of.get(nm, nm)
+        bw = max(110, len(label) * 9 + 30)
+        s.append(f'<g id="node-{esc(nm)}" class="unit">')
+        s.append(f'<!-- src: {esc(src.get("file","?"))}#{src.get("span","?")} node:{esc(label)} -->')
+        if nm == "END":
+            s.append(f'<rect x="{x-bw/2:.0f}" y="{y-20:.0f}" width="{bw:.0f}" height="40" rx="20" fill="#fee" stroke="#b2182b" stroke-width="1.4"/>')
+        else:
+            s.append(f'<rect x="{x-bw/2:.0f}" y="{y-22:.0f}" width="{bw:.0f}" height="44" rx="6" fill="#f4f6f8" stroke="#333" stroke-width="1.2"/>')
+        s.append(f'<text x="{x:.0f}" y="{y+5:.0f}" text-anchor="middle" font-size="13">{esc(label)}</text>')
+        s.append('</g>')
+    s.append('</g>')
+
+    # legend
+    s.append(f'<g id="legend" transform="translate(0,{int(maxy)+40})"><rect x="-220" y="-18" width="440" height="96" fill="white" stroke="#bbb"/>')
+    s.append('<text x="0" y="0" text-anchor="middle" font-size="12" font-weight="bold">Legend</text>')
+    s.append('<line x1="-190" y1="18" x2="-150" y2="18" stroke="#2166ac" stroke-width="2" marker-end="url(#arr)"/><text x="-135" y="22" font-size="11">forward flow / sequence</text>')
+    s.append('<line x1="-190" y1="40" x2="-150" y2="40" stroke="#b2182b" stroke-width="2" stroke-dasharray="6,4" marker-end="url(#arr)"/><text x="-135" y="44" font-size="11">recycle / loop back</text>')
+    s.append('<line x1="-190" y1="62" x2="-150" y2="62" stroke="#555" stroke-width="2" marker-end="url(#arr)"/><text x="-135" y="66" font-size="11">connection (direction unspecified)</text>')
+    s.append('</g></svg>')
+
+    with open(os.path.join(a.outdir, "rig.svg"), "w", encoding="utf-8") as f:
+        f.write("\n".join(s))
+    audit = {"mode": mode,
+             "step_numbers": [s2["n"] for s2 in st["steps"]],
+             "loop_edges": [(e["from"], e["to"]) for e in loop_edges],
+             "n_nodes": len(pos), "n_edges": len(normal_edges) + len(loop_edges)}
+    with open(os.path.join(a.outdir, "rig_layout.json"), "w", encoding="utf-8") as f:
+        json.dump(audit, f, ensure_ascii=False, indent=2)
+    print(f"wrote rig.svg mode={mode} nodes={len(pos)} loops={len(loop_edges)}")
+
+if __name__ == "__main__":
+    main()

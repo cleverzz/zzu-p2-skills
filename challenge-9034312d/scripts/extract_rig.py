@@ -1,0 +1,104 @@
+#!/usr/bin/env python3
+"""Extract parts, steps, connections and flow directions from lab/technical materials.
+
+Outputs workdir/rig_structure.json:
+  parts:      [{id, name, kind, source}]           # 部件/单元/阶段
+  steps:      [{id, n, text, source}]              # 编号步骤（按材料出现顺序）
+  edges:      [{from, to, kind, direction, inferred, source}]
+              kind: pipe|wire|flow|sequence|depends_on
+  phases:     [{name, goal, methods, source}]      # 技术路线阶段
+Direction words (lexicon) decide arrow direction; connections not explicitly
+stated are NOT created (optionally marked inferred by caller).
+"""
+import argparse, json, os, re, sys
+
+LEX = os.path.join(os.path.dirname(__file__), "..", "resources", "rig_lexicon.json")
+
+STEP_PAT = re.compile(r"(?:步骤|step|Stage|阶段)?\s*(\d{1,2})\s*[.:：、]?\s*([^\n。；;]{4,80})", re.I)
+CONNECT_PAT = re.compile(
+    r"([A-Za-z0-9\u4e00-\u9fff][\w\u4e00-\u9fff./-]{0,29}?)\s*"
+    r"(连接|接入|通过|经|通向|流入|流入到|进入|通入|接到|连到|连接到|回流至|回流|循环至|返回|feeds? into|connects? to|flows? into|inlet to|outlet to|linked to|attached to|recycle[sd]? to|returned to)"
+    r"\s*([A-Za-z0-9\u4e00-\u9fff][\w\u4e00-\u9fff./-]{0,29})")
+
+DIR_WORDS = {
+    "into": ["流入", "进入", "通入", "feeds into", "flows into", "inlet"],
+    "outof": ["流出", "出口", "流出到", "outlet", "drains to"],
+    "back": ["回流", "循环", "返回", "recycle", "loop back", "returned to"],
+}
+
+def direction_of(text):
+    low = text.lower()
+    for w in DIR_WORDS["back"]:
+        if w in low or w in text:
+            return "back"
+    for w in DIR_WORDS["outof"]:
+        if w in low or w in text:
+            return "forward"  # A 流出到 B: A -> B
+    for w in DIR_WORDS["into"]:
+        if w in low or w in text:
+            return "forward"
+    return "unspecified"
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("workdir"); ap.add_argument("--materials", default="/input")
+    a = ap.parse_args()
+    lex = json.load(open(LEX, encoding="utf-8"))
+    summary = json.load(open(os.path.join(a.workdir, "case_summary.json"), encoding="utf-8"))
+
+    parts, steps, edges, seen = [], [], [], set()
+    def part(name, src, kind="unit"):
+        key = name.strip().lower()
+        if not key or key in seen or len(name.strip()) < 1 or len(name.strip()) > 32:
+            return
+        seen.add(key)
+        parts.append({"id": f"p{len(parts)}", "name": name.strip(), "kind": kind, "source": src})
+
+    for m in summary["materials"]:
+        try:
+            text = open(m["path"], encoding="utf-8", errors="replace").read()
+        except OSError:
+            continue
+        if not text or m["path"].lower().endswith(".pdf"):
+            continue
+        # steps (order = appearance order)
+        for mm in STEP_PAT.finditer(text):
+            steps.append({"n": int(mm.group(1)), "text": mm.group(2).strip(),
+                          "source": {"file": m["name"], "span": [mm.start(), mm.end()]}})
+        # connections
+        for mm in CONNECT_PAT.finditer(text):
+            fa, verb, fb = mm.group(1).strip(" ，。,:：的由从"), mm.group(2), mm.group(3).strip(" ，。,:：")
+            src = {"file": m["name"], "span": [mm.start(), mm.end()]}
+            part(fa, src); part(fb, src)
+            edges.append({"from": fa, "to": fb, "kind": "pipe",
+                          "direction": direction_of(mm.group(0)),
+                          "verb": verb, "inferred": False, "source": src})
+        # sequential step edges in appearance order
+        for s1, s2 in zip(steps, steps[1:]):
+            edges.append({"from": f"step{s1['n']}", "to": f"step{s2['n']}", "kind": "sequence",
+                          "direction": "forward", "verb": "然后/顺序",
+                          "inferred": False, "source": {"file": "appearance-order"}})
+        # parallel / loop keywords for structure annotation
+        parallel = bool(re.search(r"同时|并行|meanwhile|in parallel", text, re.I))
+        loop = bool(re.search(r"回流|循环|重复|repeat|recycle", text, re.I))
+        terminal = bool(re.search(r"结束|终止|until|终止条件", text, re.I))
+
+    # dedupe edges
+    uniq, es = set(), []
+    for e in edges:
+        k = (e["from"], e["to"], e["kind"])
+        if k not in uniq:
+            uniq.add(k); es.append(e)
+
+    out = {"case_id": summary["case_id"], "parts": parts, "steps": steps, "edges": es,
+           "structure_hints": {"parallel": parallel if 'parallel' in dir() else False,
+                               "loop": loop if 'loop' in dir() else False,
+                               "terminal": terminal if 'terminal' in dir() else False},
+           "notes": "only stated connections; direction from flow words; steps numbered by appearance order"}
+    p = os.path.join(a.workdir, "rig_structure.json")
+    with open(p, "w", encoding="utf-8") as f:
+        json.dump(out, f, ensure_ascii=False, indent=2)
+    print(f"wrote {p}; parts={len(parts)} steps={len(steps)} edges={len(es)}")
+
+if __name__ == "__main__":
+    main()
