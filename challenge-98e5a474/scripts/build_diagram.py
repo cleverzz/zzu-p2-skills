@@ -10,12 +10,17 @@ import re
 EDGE_STYLE = {
     "activation": {"color": "#2166ac", "dash": None, "marker": "arrow", "label": "activation"},
     "inhibition": {"color": "#b2182b", "dash": None, "marker": "tee", "label": "inhibition"},
-    "binding": {"color": "#762a83", "dash": None, "marker": "arrow", "label": "binding / interaction"},
+    "phosphorylation": {"color": "#e08214", "dash": None, "marker": "arrow", "label": "phosphorylation (P)", "badge": "P"},
+    "ubiquitination": {"color": "#762a83", "dash": "4,3", "marker": "arrow", "label": "ubiquitination (Ub)", "badge": "Ub"},
+    "transport": {"color": "#00868b", "dash": "7,4", "marker": "arrow", "label": "transport / translocation"},
+    "degradation": {"color": "#8c8c8c", "dash": "5,3", "marker": "tee", "label": "degradation"},
+    "binding": {"color": "#762a83", "dash": None, "marker": "diamond", "label": "binding / interaction (undirected)"},
     "sequence": {"color": "#555555", "dash": None, "marker": "arrow", "label": "sequence"},
     "containment": {"color": "#1b7837", "dash": "5,3", "marker": "diamond", "label": "containment"},
     "causality": {"color": "#555555", "dash": "5,3", "marker": "arrow", "label": "causality"},
     "other": {"color": "#666666", "dash": "3,3", "marker": "arrow", "label": "other (read source evidence)"},
 }
+INFERRED_DASH = "2,4"
 
 
 def esc(value):
@@ -30,11 +35,17 @@ def marker_id(relation_type):
     return "marker-" + re.sub(r"[^A-Za-z0-9_.-]", "-", str(relation_type or "other"))
 
 
+def edge_dash(style, relation):
+    if relation.get("evidence_strength") not in (None, "", "reported"):
+        return INFERRED_DASH
+    return style["dash"]
+
+
 def display_width(text):
     return sum(2 if ord(ch) > 255 else 1 for ch in str(text))
 
 
-def wrap_label(text, max_width=24, max_lines=3):
+def wrap_label(text, max_width=24, max_lines=None):
     text = str(text)
     if display_width(text) <= max_width:
         return [text]
@@ -49,7 +60,7 @@ def wrap_label(text, max_width=24, max_lines=3):
         width += tw
     if current.strip():
         lines.append(current.strip())
-    if len(lines) > max_lines:
+    if max_lines is not None and len(lines) > max_lines:
         lines = lines[:max_lines]
         lines[-1] = lines[-1][:-1] + "…"
     return lines
@@ -92,11 +103,68 @@ def boundary(center_from, center_to, box_from, box_to):
     return point(center_from, box_from, dx, dy), point(center_to, box_to, -dx, -dy)
 
 
+def cubic_point(start, control1, control2, end, t=0.5):
+    u = 1.0 - t
+    return tuple(u ** 3 * start[i] + 3 * u * u * t * control1[i] +
+                 3 * u * t * t * control2[i] + t ** 3 * end[i] for i in (0, 1))
+
+
+def cubic_samples(start, control1, control2, end, steps=32):
+    return [cubic_point(start, control1, control2, end, i / float(steps))
+            for i in range(steps + 1)]
+
+
+def polyline_midpoint(points):
+    lengths = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in zip(points, points[1:])]
+    halfway = sum(lengths) / 2.0
+    for (a, b), length in zip(zip(points, points[1:]), lengths):
+        if halfway <= length and length:
+            ratio = halfway / length
+            return a[0] + (b[0] - a[0]) * ratio, a[1] + (b[1] - a[1]) * ratio
+        halfway -= length
+    return points[len(points) // 2]
+
+
 def segment_cross(a, b, c, d):
     def orient(p, q, r):
         return (q[0] - p[0]) * (r[1] - p[1]) - (q[1] - p[1]) * (r[0] - p[0])
     o1, o2, o3, o4 = orient(a, b, c), orient(a, b, d), orient(c, d, a), orient(c, d, b)
     return o1 * o2 < 0 and o3 * o4 < 0
+
+
+def segment_hits_rect(a, b, box):
+    left, right = box["x"], box["x"] + box["width"]
+    top, bottom = box["y"], box["y"] + box["height"]
+    corners = [(left, top), (right, top), (right, bottom), (left, bottom)]
+    if any(left <= p[0] <= right and top <= p[1] <= bottom for p in (a, b)):
+        return True
+    return any(segment_cross(a, b, corners[i], corners[(i + 1) % 4]) for i in range(4))
+
+
+def encoded_colors(er):
+    """Map data_encoding values to a blue-white-red scale with a legend range."""
+    encoding = er.get("data_encoding") or {}
+    values = encoding.get("values") or {}
+    if encoding.get("property") != "fill" or not values:
+        return {}, None
+    numeric = {k: float(v) for k, v in values.items() if isinstance(v, (int, float))}
+    if not numeric:
+        return {}, None
+    low, high = min(numeric.values()), max(numeric.values())
+
+    def mix(a, b, t):
+        return "#%02x%02x%02x" % tuple(round(a[i] + (b[i] - a[i]) * t) for i in range(3))
+
+    blue, white, red = (33, 102, 172), (247, 247, 247), (178, 24, 43)
+    colors = {}
+    for eid, value in numeric.items():
+        if high == low:
+            colors[eid] = "#f4a582" if value > 0 else ("#92c5de" if value < 0 else "#f7f7f7")
+        elif value <= (low + high) / 2:
+            colors[eid] = mix(blue, white, (value - low) / (high - low) * 2)
+        else:
+            colors[eid] = mix(white, red, (value - (low + high) / 2) / (high - low) * 2)
+    return colors, {"label": encoding.get("label") or "source value", "min": low, "max": high}
 
 
 def main():
@@ -217,7 +285,29 @@ def main():
                 overlaps.append([left, right])
 
     used = sorted(set(edge["relation"].get("type", "other") for edge in edges))
+    encoded, encoding_legend = encoded_colors(er)
+    has_inferred = any((e["relation"].get("evidence_strength") or "reported") != "reported"
+                       for e in edges)
     legend_height = 38 + 24 * len(used) + (22 if any(e["feedback"] for e in edges) else 0)
+    if has_inferred:
+        legend_height += 22
+    if encoding_legend:
+        legend_height += 48
+    legend_labels = [EDGE_STYLE.get(t, EDGE_STYLE["other"])["label"] for t in used]
+    required_width = max([360] + [120 + display_width(label) * 8.8 for label in legend_labels])
+    if has_inferred:
+        required_width = max(required_width, 48 + display_width("inferred / predicted (dotted)") * 8.8)
+    if encoding_legend and encoding_legend["min"] == encoding_legend["max"]:
+        single_label = "%s: single value %g (no gradient)" % (
+            encoding_legend["label"], encoding_legend["min"])
+        required_width = max(required_width, 48 + display_width(single_label) * 8.8)
+    legend_width = int(math.ceil(required_width / 10.0) * 10)
+    if legend_width + 40 > canvas_width:
+        shift = (legend_width + 40 - canvas_width) / 2.0
+        canvas_width += int(math.ceil(2 * shift))
+        for eid in positions:
+            positions[eid] = (positions[eid][0] + shift, positions[eid][1])
+            node_bounds[eid]["x"] += shift
     annotations = [e for e in er.get("entities", []) if e.get("kind") == "unit_value" and e.get("selected")]
     annotation_height = 36 + 20 * min(len(annotations), 12) if annotations else 0
     last_bottom = max((b["y"] + b["height"] for b in node_bounds.values()), default=80)
@@ -245,6 +335,16 @@ def main():
         svg.append('<g id="title"><text x="%.1f" y="38" text-anchor="middle" font-size="22" font-weight="bold">%s</text></g>' %
                    (canvas_width / 2.0, esc(title)))
 
+    parallel_groups = {}
+    for edge in edges:
+        key = tuple(sorted((edge["from"], edge["to"])))
+        parallel_groups.setdefault(key, []).append(edge)
+    parallel_offsets = {}
+    for group in parallel_groups.values():
+        if len(group) > 1 and not any(edge["feedback"] for edge in group):
+            for lane, edge in enumerate(group):
+                parallel_offsets[id(edge)] = (lane - (len(group) - 1) / 2.0) * 52
+
     geometry = []
     svg.append('<g id="edges">')
     for index, edge in enumerate(edges):
@@ -253,49 +353,123 @@ def main():
         x1, y1 = positions[edge["from"]]
         x2, y2 = positions[edge["to"]]
         src = relation.get("source", {})
-        dash = ' stroke-dasharray="%s"' % style["dash"] if style["dash"] else ""
+        dash = ' stroke-dasharray="%s"' % edge_dash(style, relation) if edge_dash(style, relation) else ""
         comment = '<!-- src: %s#%s relation:%s from:%s to:%s -->' % (
             esc(src.get("file", "?")), esc(src.get("span", "?")), esc(relation.get("type", "other")),
             esc(relation.get("from", "")), esc(relation.get("to", "")))
         svg.append(comment)
+        badge_point = None
         if edge["feedback"]:
-            start, end = boundary((x1, y1), (x2, y2), boxes[edge["from"]], boxes[edge["to"]])
-            route_x = canvas_width - 24
-            path = "M %.1f %.1f C %.1f %.1f, %.1f %.1f, %.1f %.1f" % (
-                start[0], start[1], route_x, start[1], route_x, end[1], end[0], end[1])
+            source_box, target_box = node_bounds[edge["from"]], node_bounds[edge["to"]]
+            min_top = min(b["y"] for b in node_bounds.values())
+            max_bottom = max(b["y"] + b["height"] for b in node_bounds.values())
+            min_left = min(b["x"] for b in node_bounds.values())
+            max_right = max(b["x"] + b["width"] for b in node_bounds.values())
+            candidates = []
+            for side in ("bottom", "top", "right", "left"):
+                if side in ("bottom", "top"):
+                    sy = source_box["y"] + source_box["height"] + 3 if side == "bottom" else source_box["y"] - 3
+                    ey = target_box["y"] + target_box["height"] + 3 if side == "bottom" else target_box["y"] - 3
+                    start, end = (x1, sy), (x2, ey)
+                    channel = max_bottom + 32 if side == "bottom" else max(48, min_top - 32)
+                    points = [start, (x1, channel), (x2, channel), end]
+                else:
+                    sx = source_box["x"] + source_box["width"] + 3 if side == "right" else source_box["x"] - 3
+                    ex = target_box["x"] + target_box["width"] + 3 if side == "right" else target_box["x"] - 3
+                    start, end = (sx, y1), (ex, y2)
+                    channel = max_right + 32 if side == "right" else max(20, min_left - 32)
+                    points = [start, (channel, y1), (channel, y2), end]
+                node_hits = sum(segment_hits_rect(a, b, box)
+                                for eid, box in node_bounds.items()
+                                if eid not in (edge["from"], edge["to"])
+                                for a, b in zip(points, points[1:]))
+                cross_hits = sum(segment_cross(a1, a2, b1, b2)
+                                 for old in geometry
+                                 for a1, a2 in zip(points, points[1:])
+                                 for b1, b2 in zip(old["samples"], old["samples"][1:]))
+                length = sum(math.hypot(b[0] - a[0], b[1] - a[1])
+                             for a, b in zip(points, points[1:]))
+                candidates.append((node_hits, cross_hits, length, side, points))
+            candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+            node_hits, cross_hits, length, side, points = candidates[0]
+            start, end = points[0], points[-1]
+            path = "M " + " L ".join("%.1f %.1f" % point for point in points)
             svg.append('<g id="relation-%d" class="relation feedback"><path d="%s" fill="none" stroke="%s" stroke-width="1.8"%s marker-end="url(#%s)"><title>%s</title></path></g>' %
                        (index, path, style["color"], dash, marker_id(relation.get("type", "other")), esc(relation.get("evidence", ""))))
-            geometry.append({"index": index, "feedback": True, "path": path})
+            badge_point = polyline_midpoint(points)
+            geometry.append({"index": index, "feedback": True, "route_side": side,
+                             "path": path, "samples": points})
+        elif id(edge) in parallel_offsets:
+            start, end = boundary((x1, y1), (x2, y2), boxes[edge["from"]], boxes[edge["to"]])
+            dx, dy = end[0] - start[0], end[1] - start[1]
+            length = math.hypot(dx, dy) or 1.0
+            nx, ny = -dy / length, dx / length
+            offset = parallel_offsets[id(edge)]
+            control1 = ((2 * start[0] + end[0]) / 3.0 + nx * offset,
+                        (2 * start[1] + end[1]) / 3.0 + ny * offset)
+            control2 = ((start[0] + 2 * end[0]) / 3.0 + nx * offset,
+                        (start[1] + 2 * end[1]) / 3.0 + ny * offset)
+            path = "M %.1f %.1f C %.1f %.1f, %.1f %.1f, %.1f %.1f" % (
+                start[0], start[1], control1[0], control1[1], control2[0], control2[1], end[0], end[1])
+            svg.append('<g id="relation-%d" class="relation parallel"><path d="%s" fill="none" stroke="%s" stroke-width="1.8"%s marker-end="url(#%s)"><title>%s</title></path></g>' %
+                       (index, path, style["color"], dash, marker_id(relation.get("type", "other")), esc(relation.get("evidence", ""))))
+            samples = cubic_samples(start, control1, control2, end)
+            badge_point = cubic_point(start, control1, control2, end)
+            geometry.append({"index": index, "parallel": True, "path": path, "samples": samples})
         elif rank[edge["from"]] == rank[edge["to"]]:
             start, end = boundary((x1, y1), (x2, y2), boxes[edge["from"]], boxes[edge["to"]])
             top = min(node_bounds[edge["from"]]["y"], node_bounds[edge["to"]]["y"]) - 30
+            control1, control2 = (start[0], top), (end[0], top)
             path = "M %.1f %.1f C %.1f %.1f, %.1f %.1f, %.1f %.1f" % (
-                start[0], start[1], start[0], top, end[0], top, end[0], end[1])
+                start[0], start[1], control1[0], control1[1], control2[0], control2[1], end[0], end[1])
             svg.append('<g id="relation-%d" class="relation same-rank"><path d="%s" fill="none" stroke="%s" stroke-width="1.8"%s marker-end="url(#%s)"><title>%s</title></path></g>' %
                        (index, path, style["color"], dash, marker_id(relation.get("type", "other")), esc(relation.get("evidence", ""))))
-            geometry.append({"index": index, "same_rank": True, "path": path})
+            samples = cubic_samples(start, control1, control2, end)
+            badge_point = cubic_point(start, control1, control2, end)
+            geometry.append({"index": index, "same_rank": True, "path": path, "samples": samples})
         elif abs(rank[edge["to"]] - rank[edge["from"]]) > 1:
             start, end = boundary((x1, y1), (x2, y2), boxes[edge["from"]], boxes[edge["to"]])
             route_x = 24
+            control1, control2 = (route_x, start[1]), (route_x, end[1])
             path = "M %.1f %.1f C %.1f %.1f, %.1f %.1f, %.1f %.1f" % (
-                start[0], start[1], route_x, start[1], route_x, end[1], end[0], end[1])
+                start[0], start[1], control1[0], control1[1], control2[0], control2[1], end[0], end[1])
             svg.append('<g id="relation-%d" class="relation long-range"><path d="%s" fill="none" stroke="%s" stroke-width="1.8"%s marker-end="url(#%s)"><title>%s</title></path></g>' %
                        (index, path, style["color"], dash, marker_id(relation.get("type", "other")), esc(relation.get("evidence", ""))))
-            geometry.append({"index": index, "long_range": True, "path": path})
+            samples = cubic_samples(start, control1, control2, end)
+            badge_point = cubic_point(start, control1, control2, end)
+            geometry.append({"index": index, "long_range": True, "path": path, "samples": samples})
         else:
             start, end = boundary((x1, y1), (x2, y2), boxes[edge["from"]], boxes[edge["to"]])
             svg.append('<g id="relation-%d" class="relation"><line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="1.8"%s marker-end="url(#%s)"><title>%s</title></line></g>' %
                        (index, start[0], start[1], end[0], end[1], style["color"], dash,
                         marker_id(relation.get("type", "other")), esc(relation.get("evidence", ""))))
-            geometry.append({"index": index, "feedback": False, "start": start, "end": end})
+            geometry.append({"index": index, "feedback": False, "start": start, "end": end,
+                             "samples": [start, end]})
+        if style.get("badge"):
+            mx, my = badge_point or ((start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0)
+            geometry[-1]["badge"] = {"center": [mx, my], "label": style["badge"]}
+            svg.append('<g class="modification"><circle cx="%.1f" cy="%.1f" r="12" fill="white" stroke="%s"/><text x="%.1f" y="%.1f" text-anchor="middle" font-size="16" fill="%s">%s</text></g>' %
+                       (mx, my, style["color"], mx, my + 5, style["color"], esc(style["badge"])))
     svg.append('</g>')
 
-    straight = [g for g in geometry if "start" in g]
-    crossings = 0
-    for i, left in enumerate(straight):
-        for right in straight[i + 1:]:
-            if segment_cross(left["start"], left["end"], right["start"], right["end"]):
-                crossings += 1
+    crossing_pairs = []
+    for i, left in enumerate(geometry):
+        for right in geometry[i + 1:]:
+            hit = any(segment_cross(a1, a2, b1, b2)
+                      for a1, a2 in zip(left["samples"], left["samples"][1:])
+                      for b1, b2 in zip(right["samples"], right["samples"][1:]))
+            if hit:
+                crossing_pairs.append([left["index"], right["index"]])
+
+    edge_node_intersections = []
+    for item in geometry:
+        edge = edges[item["index"]]
+        for eid, bounds in node_bounds.items():
+            if eid in (edge["from"], edge["to"]):
+                continue
+            if any(segment_hits_rect(a, b, bounds)
+                   for a, b in zip(item["samples"], item["samples"][1:])):
+                edge_node_intersections.append({"edge": item["index"], "node": eid})
 
     svg.append('<g id="nodes">')
     for eid, (x, ypos) in positions.items():
@@ -306,8 +480,8 @@ def main():
         svg.append('<g id="node-%s" class="entity kind-%s">' % (esc(safe_id), esc(entity.get("kind", "agent"))))
         svg.append('<!-- src: %s#%s entity:%s confidence:%s -->' % (
             esc(src.get("file", "?")), esc(src.get("span", "?")), esc(entity["text"]), esc(entity.get("confidence"))))
-        svg.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="7" fill="#f7f9fc" stroke="#333333" stroke-width="1.2"/>' %
-                   (x - box["width"] / 2, ypos - box["height"] / 2, box["width"], box["height"]))
+        svg.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="7" fill="%s" stroke="#333333" stroke-width="1.2"/>' %
+                   (x - box["width"] / 2, ypos - box["height"] / 2, box["width"], box["height"], encoded.get(eid, "#f7f9fc")))
         first_y = ypos - (len(box["lines"]) - 1) * 11 + 6
         svg.append('<text x="%.1f" y="%.1f" text-anchor="middle" font-size="17">' % (x, first_y))
         for line_index, line in enumerate(box["lines"]):
@@ -316,10 +490,12 @@ def main():
     svg.append('</g>')
 
     if used:
-        legend_x = max(20, (canvas_width - 360) / 2)
+        legend_x = max(20, (canvas_width - legend_width) / 2)
         svg.append('<g id="legend" transform="translate(%.1f,%.1f)">' % (legend_x, legend_y))
-        svg.append('<rect x="0" y="-22" width="360" height="%d" fill="white" stroke="#bbbbbb"/>' % legend_height)
-        svg.append('<text x="180" y="0" text-anchor="middle" font-size="17" font-weight="bold">Legend</text>')
+        svg.append('<rect x="0" y="-22" width="%d" height="%d" fill="white" stroke="#bbbbbb"/>' %
+                   (legend_width, legend_height))
+        svg.append('<text x="%.1f" y="0" text-anchor="middle" font-size="17" font-weight="bold">Legend</text>' %
+                   (legend_width / 2.0))
         for index, relation_type in enumerate(used):
             style = EDGE_STYLE.get(relation_type, EDGE_STYLE["other"])
             yy = 24 + index * 24
@@ -330,6 +506,23 @@ def main():
         if any(edge["feedback"] for edge in edges):
             svg.append('<text x="24" y="%d" font-size="17" fill="#666666">Feedback edges routed outside</text>' %
                        (24 + len(used) * 24))
+        if has_inferred:
+            yy = 24 + len(used) * 24 + (22 if any(e["feedback"] for e in edges) else 0)
+            svg.append('<g class="legend-inferred"><line x1="24" y1="%d" x2="82" y2="%d" stroke="#666666" stroke-width="2" stroke-dasharray="%s"/>' %
+                       (yy - 4, yy - 4, INFERRED_DASH))
+            svg.append('<text x="96" y="%d" font-size="17" fill="#666666">inferred / predicted (dotted)</text></g>' % yy)
+        if encoding_legend:
+            yy = 24 + len(used) * 24 + (22 if any(e["feedback"] for e in edges) else 0) + (22 if has_inferred else 0)
+            if encoding_legend["min"] == encoding_legend["max"]:
+                svg.append('<text x="24" y="%d" font-size="17" fill="#333333">%s: single value %g (no gradient)</text>' %
+                           (yy, esc(encoding_legend["label"]), encoding_legend["min"]))
+            else:
+                svg.append('<text x="24" y="%d" font-size="17">%s</text>' % (yy, esc(encoding_legend["label"])))
+                for index, color in enumerate(("#2166ac", "#f7f7f7", "#b2182b")):
+                    svg.append('<rect x="%d" y="%d" width="70" height="12" fill="%s" stroke="#888888"/>' %
+                               (24 + index * 70, yy + 10, color))
+                svg.append('<text x="24" y="%d" font-size="16">%g</text><text x="220" y="%d" font-size="16">%g</text>' %
+                           (yy + 38, encoding_legend["min"], yy + 38, encoding_legend["max"]))
         svg.append('</g>')
 
     if annotations:
@@ -347,22 +540,32 @@ def main():
         f.write("\n".join(svg))
     layout = {
         "case_id": er.get("case_id", "unknown"),
+        "reviewed": bool(er.get("reviewed")),
         "canvas": {"width": canvas_width, "height": canvas_height},
         "nodes": [{"id": eid, "text": entities[eid]["text"], "center": positions[eid],
                    "bounds": node_bounds[eid]} for eid in entities],
         "edges": [{"from": entities[e["from"]]["text"], "to": entities[e["to"]]["text"],
                    "type": e["relation"].get("type"), "feedback": e["feedback"],
+                   "parallel_offset": parallel_offsets.get(id(e), 0),
+                   "evidence_strength": e["relation"].get("evidence_strength") or "reported",
                    "source": e["relation"].get("source")} for e in edges],
         "node_overlaps": overlaps,
-        "straight_edge_crossings": crossings,
+        "straight_edge_crossings": len(crossing_pairs),
+        "edge_crossing_pairs": crossing_pairs,
+        "edge_node_intersections": edge_node_intersections,
+        "modification_badges": [dict(g["badge"], relation_index=g["index"])
+                                for g in geometry if g.get("badge")],
+        "legend_bounds": {"x": max(20, (canvas_width - legend_width) / 2), "y": legend_y - 22,
+                          "width": legend_width, "height": legend_height} if used else None,
         "unresolved_relations": unresolved,
         "annotation_overflow": max(0, len(annotations) - 12),
+        "data_encoding": encoding_legend,
     }
     layout_path = os.path.splitext(out)[0] + "_layout.json"
     with open(layout_path, "w", encoding="utf-8") as f:
         json.dump(layout, f, ensure_ascii=False, indent=2)
     print("wrote %s; nodes=%d edges=%d overlaps=%d crossings=%d unresolved=%d" %
-          (out, len(entities), len(edges), len(overlaps), crossings, len(unresolved)))
+          (out, len(entities), len(edges), len(overlaps), len(crossing_pairs), len(unresolved)))
 
 
 if __name__ == "__main__":

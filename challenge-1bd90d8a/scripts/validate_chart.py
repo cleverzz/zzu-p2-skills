@@ -91,18 +91,18 @@ def audit_reference(reference, df, element, mapping, location):
     return problems
 
 
-def audit_error(element, df, mapping):
-    error = element.get("error")
+def audit_error(element, df, mapping, key="error"):
+    error = element.get(key)
     if not error:
         return []
     column = error.get("column")
     rows = error.get("rows") or []
     if not column or column not in df.columns or not rows:
-        return ["error: missing column or rows"]
+        return [key + ": missing column or rows"]
     try:
         values = [numeric(df.iloc[int(row)][column]) for row in rows]
     except (IndexError, KeyError, TypeError, ValueError) as exc:
-        return ["error: %s" % exc]
+        return [key + ": %s" % exc]
     values = [v for v in values if v is not None]
     expected = numeric(error.get("value"))
     if column == element.get("source", {}).get("column") and mapping.get("error_type") in ("SD", "SEM") and len(values) > 1:
@@ -112,7 +112,26 @@ def audit_error(element, df, mapping):
     else:
         calculated = values[0] if values else None
     if not same(calculated, expected):
-        return ["error: source=%r mapped=%r" % (calculated, expected)]
+        return ["%s: source=%r mapped=%r" % (key, calculated, expected)]
+    return []
+
+
+def audit_significance(element, df, location):
+    significance = element.get("significance")
+    if not significance:
+        return []
+    column = significance.get("column")
+    rows = significance.get("rows") or []
+    if not column or column not in df.columns or not rows:
+        return [location + ": significance source missing"]
+    try:
+        actual = [str(df.iloc[int(row)][column]).strip() for row in rows]
+    except (IndexError, KeyError, TypeError, ValueError) as exc:
+        return [location + ": significance %s" % exc]
+    expected = str(significance.get("value")).strip()
+    if not actual or actual[0] != expected:
+        return [location + ": significance source=%r mapped=%r" %
+                (actual[0] if actual else None, expected)]
     return []
 
 
@@ -138,6 +157,8 @@ def main():
     as_path = bool(re.search(r"<glyph|<textPath", svg))
     checks.append({"check": "svg_editable", "status": "pass" if text_count and not as_path else "fail",
                    "text_elements": text_count, "text_as_path": as_path})
+    checks.append({"check": "scientific_review", "status": "pass" if spec.get("reviewed") else "fail",
+                   "reviewed": bool(spec.get("reviewed"))})
 
     data_file = mapping.get("data_file")
     df = None
@@ -158,6 +179,8 @@ def main():
             if element.get("x_source"):
                 problems.extend(audit_reference(element["x_source"], df, element, mapping, location + ".x"))
             problems.extend(audit_error(element, df, mapping))
+            problems.extend(audit_error(element, df, mapping, "x_error"))
+            problems.extend(audit_significance(element, df, location))
     checks.append({"check": "source_value_audit", "status": "fail" if problems else ("pass" if df is not None else "fail"),
                    "elements_checked": len(mapping.get("elements", [])), "mismatches": problems[:50],
                    "mismatch_count": len(problems)})
@@ -167,10 +190,12 @@ def main():
                    "note": "All-null or empty inputs must not produce a nominally complete blank chart."})
 
     expected_series = []
-    if spec.get("series_columns"):
-        expected_series = [str(v) for v in spec["series_columns"]]
-    elif spec.get("series") and df is not None and spec["series"] in df.columns:
-        expected_series = [str(v) for v in df[spec["series"]].dropna().unique()]
+    series_targets = spec.get("panels") or [spec]
+    for p in series_targets:
+        if p.get("series_columns"):
+            expected_series.extend(str(v) for v in p["series_columns"])
+        elif p.get("series") and df is not None and p["series"] in df.columns:
+            expected_series.extend(str(v) for v in df[p["series"]].dropna().unique())
     actual_series = sorted(set(str(e["series"]) for e in mapping.get("elements", [])
                                if e.get("series") is not None and e.get("kind") != "box_summary"))
     missing_series = sorted(set(expected_series) - set(actual_series))
@@ -180,29 +205,49 @@ def main():
                    "series_in_data": expected_series, "series_in_mapping": actual_series,
                    "missing_in_mapping": missing_series, "missing_in_svg": svg_missing})
 
-    labels = {"x": spec.get("x_label") or spec.get("x"),
-              "y": spec.get("y_label") or spec.get("y") or
-              ("Value" if spec.get("series_columns") else spec.get("row"))}
+    label_targets = [("panel %s" % chr(65 + i), p) for i, p in enumerate(spec["panels"])] \
+        if spec.get("panels") else [("chart", spec)]
     label_notes, unit_fail, unit_unknown = [], False, False
-    for axis, label in labels.items():
-        if not label:
-            unit_fail = True
-            label_notes.append("%s label missing" % axis)
+    for target_name, p in label_targets:
+        if p.get("chart_type") == "pie":
+            if not p.get("x") or not p.get("y"):
+                unit_fail = True
+                label_notes.append("%s pie category/value fields missing" % target_name)
+            else:
+                label_notes.append("%s pie categories=%s values=%s; axes not applicable" %
+                                   (target_name, p.get("x"), p.get("y")))
             continue
-        source_column = spec.get(axis)
-        unit = unit_of(str(source_column)) if isinstance(source_column, str) else None
-        if unit and str(unit) not in str(label):
-            unit_fail = True
-            label_notes.append("%s unit %r absent from label %r" % (axis, unit, label))
-        elif unit:
-            label_notes.append("%s unit=%s" % (axis, unit))
-        else:
-            unit_unknown = True
-            label_notes.append("%s unit not declared in source; confirm from task" % axis)
+        is_wide_heatmap = p.get("chart_type") == "heatmap" and not p.get("row")
+        labels = {"x": p.get("x_label") or p.get("x"),
+                  "y": p.get("y_label") or p.get("y") or
+                  (p.get("x") if is_wide_heatmap else
+                   ("Value" if p.get("series_columns") else p.get("row")))}
+        for axis, label in labels.items():
+            prefix = "%s %s" % (target_name, axis)
+            if not label:
+                unit_fail = True
+                label_notes.append("%s label missing" % prefix)
+                continue
+            source_column = p.get(axis)
+            if is_wide_heatmap and axis == "y":
+                source_column = p.get("x")
+            source_unit = unit_of(str(source_column)) if isinstance(source_column, str) else None
+            label_unit = unit_of(str(label))
+            if source_unit and str(source_unit) not in str(label):
+                unit_fail = True
+                label_notes.append("%s unit %r absent from label %r" % (prefix, source_unit, label))
+            elif source_unit or label_unit:
+                label_notes.append("%s unit=%s" % (prefix, source_unit or label_unit))
+            elif (df is not None and isinstance(source_column, str) and source_column in df.columns and
+                  not pd.api.types.is_numeric_dtype(df[source_column])):
+                label_notes.append("%s categorical axis; unit not applicable" % prefix)
+            else:
+                unit_unknown = True
+                label_notes.append("%s unit not declared in source or reviewed label; confirm from task" % prefix)
     checks.append({"check": "axis_labels_units", "status": "fail" if unit_fail else ("warn" if unit_unknown else "pass"),
                    "details": label_notes})
 
-    error_elements = [e for e in mapping.get("elements", []) if e.get("error")]
+    error_elements = [e for e in mapping.get("elements", []) if e.get("error") or e.get("x_error")]
     semantics = spec.get("error_description") or mapping.get("error_type")
     semantics_known = semantics in ("SD", "SEM", "95% CI") or bool(spec.get("error_description"))
     checks.append({"check": "error_semantics",

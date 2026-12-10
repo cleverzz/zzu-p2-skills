@@ -105,6 +105,32 @@ def main():
 
     overlaps = layout.get("node_overlaps", [])
     checks.append({"check": "node_overlap", "status": "pass" if not overlaps else "fail", "overlaps": overlaps})
+    inconsistent_bounds = []
+    for node in layout.get("nodes", []):
+        bounds = node.get("bounds") or {}
+        center = node.get("center") or [None, None]
+        expected = [bounds.get("x", 0) + bounds.get("width", 0) / 2.0,
+                    bounds.get("y", 0) + bounds.get("height", 0) / 2.0]
+        if any(center[i] is None or abs(center[i] - expected[i]) > 0.1 for i in (0, 1)):
+            inconsistent_bounds.append(node.get("id"))
+    checks.append({"check": "node_geometry_audit", "status": "pass" if not inconsistent_bounds else "fail",
+                   "inconsistent_bounds": inconsistent_bounds})
+    canvas = layout.get("canvas") or {}
+    legend = layout.get("legend_bounds") or {}
+    legend_outside = bool(legend) and (legend.get("x", -1) < 0 or legend.get("y", -1) < 0 or
+        legend.get("x", 0) + legend.get("width", 0) > canvas.get("width", 0) + 0.1 or
+        legend.get("y", 0) + legend.get("height", 0) > canvas.get("height", 0) + 0.1)
+    checks.append({"check": "legend_canvas_bounds", "status": "fail" if legend_outside else "pass",
+                   "legend_bounds": legend or None})
+    parallel_groups = {}
+    for edge in layout.get("edges", []):
+        key = tuple(sorted((edge.get("from"), edge.get("to"))))
+        parallel_groups.setdefault(key, []).append(edge)
+    unseparated = [list(key) for key, group in parallel_groups.items()
+                   if len(group) > 1 and not any(e.get("feedback") for e in group) and
+                   all(not e.get("parallel_offset") for e in group)]
+    checks.append({"check": "parallel_edge_separation", "status": "fail" if unseparated else "pass",
+                   "unseparated": unseparated})
     crossings = layout.get("straight_edge_crossings")
     checks.append({"check": "edge_crossings", "status": "pass" if crossings == 0 else "warn", "count": crossings})
     edge_nodes = layout.get("edge_node_intersections", [])

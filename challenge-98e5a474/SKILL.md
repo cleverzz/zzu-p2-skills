@@ -34,19 +34,21 @@ python3 "$SKILL_DIR/scripts/extract_entities.py" /app/work --materials /input
 
 打开 `/app/work/entities_relations.json`，对照原材料逐项检查后再画。若任务指定 figure03，长文档只自动选中其图注及引用段落的候选；其他段落保留为 `selected=false`，不得把全文关系混入目标图。若目标范围识别失败，Agent 必须手工定位，不能直接全选：
 
-- `relations[]`：`from` 是作用发出端，`to` 是接收端；`A 被 B 抑制` 必须是 `from=B,to=A,type=inhibition`。激活用箭头，抑制用平头，包含用菱形，不能把并列画成上下游。
-- `entities[]`：只保留目标图需要的实体为 `selected=true`；无关缩写、参考文献编号和整篇论文中的其他机制设为 `false`。`unit_value` 默认不成为机制节点，只有确需显示在图中的源数值才设为 `true`。
+- `relations[]`：`from` 是作用发出端，`to` 是接收端；`A 被 B 抑制` 必须是 `from=B,to=A,type=inhibition`。`binding` 必须为 `direction=undirected`，其余关系为 `forward`。符号与类型一一对应：激活=箭头、抑制=平头、结合=无向菱形、包含=菱形、磷酸化/泛素化带 P/Ub 徽标、转运=青色虚线箭头、降解=灰色平头；并列步骤用 sequence，不能把并列画成上下游。
+- 证据强度：材料中的“可能/提示/预测/may/predicted”等关系设 `evidence_strength=inferred`，图中用点线并进入 inferred 图例；否定句不得生成正向关系。
+- `entities[]`：只保留目标图需要的实体为 `selected=true`；无关缩写、参考文献编号和整篇论文中的其他机制设为 `false`。`unit_value` 默认不成为机制节点，只有确需显示在图中的源数值才设为 `true`。若候选含 `ambiguous=true` 或 `case_variants`，必须依据来源和命名规范拆分实体或确认别名，并记录 `ambiguity_resolved=true` 及理由；不得静默合并大小写不同的科学名称。
 - 自动候选漏掉的关系可由 Agent 补入，但每项必须带 `evidence` 和 `source={file,span:[start,end]}`；不确定关系宁可不画并写入 `uncertainty`。允许把编辑理由追加到 `change_records`。
-- 标题写入顶层 `title`。若已有源图，记录保留、删除和修改的元素，保持原实体命名与单位。
+- 数值：`data_values[]` 只保留真实来源数值（如"X 上调 2.5 倍"）。需要颜色编码时设 `data_encoding={"property":"fill","label":"...","values":{"e0":2.5},"sources":{"e0":{"file":"…","span":[…]}}}`；每个值必须对应选中实体、真实数值和来源，不猜数。图例会同步渲染蓝—白—红色阶及数值范围，改数据后重跑即同步。
+- 标题写入顶层 `title`。若已有源图，记录保留、删除和修改的元素，保持原实体命名与单位。完成上述逐项复核后必须设 `reviewed=true` 并追加 `change_records`；未复核候选会继续渲染以便检查，但最终 `status=partial`。
 
 ```bash
 # 3. 分层布局：前向边定层级，反馈边外侧绕行，文字自动换行，输出几何审计
 python3 "$SKILL_DIR/scripts/build_diagram.py" /app/work --out /app/output/diagram.svg
 
-# 4. 按任务指定的期刊/模板预设导出；未指定时用单栏 300dpi
+# 4. 按任务指定的期刊/模板导出；未指定时 auto 选择合规的单栏或双栏 300dpi
 python3 "$SKILL_DIR/scripts/export_check.py" /app/output/diagram.svg \
   --formats png,pdf --params "$SKILL_DIR/resources/journal_presets.json" \
-  --preset single_column_300dpi
+  --preset auto
 
 # 5. 独立检查来源覆盖、关系漏画、方向符号、重叠、交叉和实际导出文件
 python3 "$SKILL_DIR/scripts/validate_diagram.py" /app/work /app/output
@@ -88,7 +90,7 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 - `diagram.svg`：真实 `<text>` 与 `<tspan>`，按 title/edges/nodes/legend 及每个实体/关系分组；关键元素有 `<!-- src:file#span -->`。
 - `diagram.png`、`diagram.pdf`：实际打开过的预览/导出件；PNG 记录像素、DPI 元数据和 RGB 色彩模式。
 - `entities_relations.json`：科学内容清单，含选中状态、证据、来源、置信度与修改记录。
-- `diagram_layout.json`：节点边界、连线方向、反馈边、未解析关系、节点重叠和直线交叉计数。
+- `diagram_layout.json`：节点边界、连线方向、反馈边、未解析关系、节点重叠、直线/曲线/反馈路径交叉与穿节点、图例边界及徽标位置。
 - `diagram.export_report.json`、`validation.json`：实际导出与逐项校验，不把 warn 当 pass。
 - `provenance.json`：源文件 SHA-256、源版本、图元到来源映射、复现方法。
 - `result.json`：`case_id`、`status`、`main_result`、`sources`、`uncertainty`、`change_records` 以及原 `output_contract` 的全部顶层字段。已知字段填实际路径/列表，未知字段才为 null 并解释。
@@ -107,4 +109,4 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 
 `relation_lexicon.json` 定义关系语义和方向；`journal_presets.json` 定义 85/174 mm 宽度、DPI、字号与线宽下限；`palettes.json` 提供色盲友好配色。布局使用拓扑层级和重心排序减少交叉，反馈边不参与前向层级。复杂三维结构只降级为有来源的二维关系，不虚构空间位置。
 
-最小输入、完整命令和示意输出见 `resources/example_minimal.md`；它不是正式案例答案。
+最小输入、完整命令和示意输出见 `resources/example_minimal.md`；三个不同关系结构的自测题集见 `resources/case_gallery.md`；交付前逐项核对 `resources/checklist.md`；方法改进与创新边界见 `resources/method_notes.md`。三者均为示例与规范，不是正式案例答案。

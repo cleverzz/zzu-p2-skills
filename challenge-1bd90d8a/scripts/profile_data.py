@@ -17,14 +17,26 @@ def unit_of(column):
     return None
 
 
+def sniff_csv(path, encoding):
+    """Detect comma/semicolon/tab/pipe separators from the header line."""
+    with open(path, encoding=encoding, newline="") as f:
+        header = f.readline()
+    candidates = [",", ";", "\t", "|"]
+    counts = {sep: header.count(sep) for sep in candidates}
+    best = max(counts, key=lambda s: counts[s])
+    return best if counts[best] > 0 else ","
+
+
 def load_table(path, sheet_name=0):
     import pandas as pd
     low = path.lower()
     if low.endswith(".csv"):
-        try:
-            return pd.read_csv(path, encoding="utf-8-sig")
-        except UnicodeDecodeError:
-            return pd.read_csv(path, encoding="gb18030")
+        for encoding in ("utf-8-sig", "gb18030"):
+            try:
+                return pd.read_csv(path, encoding=encoding, sep=sniff_csv(path, encoding))
+            except (UnicodeDecodeError, UnicodeError):
+                continue
+        return pd.read_csv(path, encoding="latin-1", sep=sniff_csv(path, "latin-1"))
     if low.endswith(".tsv"):
         return pd.read_csv(path, sep="\t", encoding="utf-8-sig")
     if low.endswith(".json"):

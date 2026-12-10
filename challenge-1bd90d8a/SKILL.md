@@ -1,6 +1,6 @@
 ---
 name: sci-chart-craft
-description: 从真实 CSV/TSV/JSON/XLSX 生成或编辑科研柱状图、折线图、散点图、箱线图、热图及分面板图，提供逐图元源行映射、数值复核、误差/单位/图例校验和可编辑 SVG/PNG/PDF。遇到“用源数据画图”“修改科研图表”“核验数值和导出”时必须使用；不代替统计检验方法选择。
+description: 从真实 CSV/TSV/JSON/XLSX 生成或编辑科研柱状图（含堆积）、折线图、散点图、箱线图、热图、饼图及同图型/异质多面板图，提供逐图元源行映射、数值复核、误差/单位/图例校验和可编辑 SVG/PNG/PDF。遇到“用源数据画图”“修改科研图表”“核验数值和导出”时必须使用；不代替统计检验方法选择。
 ---
 
 # Sci-Chart-Craft
@@ -33,13 +33,15 @@ python3 "$SKILL_DIR/scripts/infer_spec.py" /app/work --styles "$SKILL_DIR/resour
 通用字段：
 
 - `data_file`：相对 `/input` 的真实路径；`sheet_name` 可选。
-- `chart_type`：`bar` / `line` / `scatter` / `box` / `heatmap`。
-- `x`,`y`,`series`：长表字段；`series_columns`：宽表数值系列；`facet`：最多 6 个面板的分类字段。
+- `chart_type`：`bar` / `line` / `scatter` / `box` / `heatmap` / `pie`。`bar` 可加 `stacked=true`（堆积柱，需任务明确支持；正负值混合会警告）；`pie` 用 `x` 作扇区类别、`y` 作源数值，扇区角度与源值成比例，百分比由显示值推导，扇区可在 `mapping.json` 回溯到源行。
+- `x`,`y`,`series`：长表字段；`series_columns`：宽表数值系列；`facet`：最多 6 个面板的分类字段（同图型）。
+- `panels`：异质多面板（2–6 个），每项可覆盖 `chart_type/x/y/series/series_columns/error_column/x_label/y_label/panel_title` 等，例如 A 面板柱图、B 面板折线。每面板必须有明确的轴标签；面板字母 A/B 自动标注，`mapping.json` 的 `panel` 字段记录所属面板。与 `facet` 互斥，需 Agent 逐项复核。
 - `x_label`,`y_label`,`title`：按任务补全科学名称和单位，不能擅自换算量级。
 - `aggregation`：默认 `none`。同一柱有多个源行时必须由任务明确支持才可设 `mean`；禁止静默取第一行。设 `show_n=true` 可标注每柱样本量。
 - `error_column`：长表预计算误差；宽表用 `error_columns={系列列:误差列}`。散点另支持 `x_error_column`,`y_error_column`。
 - `error_type`：`SD` / `SEM` / `95% CI`；若由原始重复值计算，只有 `aggregation=mean` 且任务明确需要时才计算。含义不常见时用 `error_description` 写清，不把未知误差猜成 SD。
-- `style_preset`：`single_column_300dpi` / `double_column_300dpi` / `slides_16x9`；`formats` 默认 `['svg','png','pdf']`，可加 `tiff`。
+- `significance_column`：源表中已含显著性标记（ns/\*/\*\*/\*\*\*/\*\*\*\*）的列。只逐字渲染源数据标记并在 `mapping.json` 记录 `{column,rows,value}`；**不计算任何统计检验、不自动生成星号**。源表无此列时不设该字段。
+- `style_preset`：`single_column_300dpi` / `double_column_300dpi` / `slides_16x9`；任务点名期刊时用对应模板 `nature_single_89mm_300dpi`（89mm/7pt/0.5pt）、`nature_double_183mm_300dpi`（183mm）、`cell_single_85mm_300dpi`（85mm）、`science_single_58mm_300dpi`（58mm）；`formats` 默认 `['svg','png','pdf']`，可加 `tiff`。
 - 柱状图默认标注实际值（可用 `show_values=false` 关闭）；`show_n=true` 加样本量。整数时间轴用 `x_integer=true` 避免无意义的小数刻度。
 - 图例放在数据区上方，不压住点/柱。多面板标题为图例预留空间，仍须打开预览检查。
 
@@ -94,6 +96,6 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 
 ## 方法与边界
 
-样式集中在 `resources/chart_styles.json`；配色使用色盲友好序列。校验器不读取渲染器的自报结论作为真值，而是重新加载源表并重算均值、SD/SEM、箱线四分位数及误差列。 Skill 不负责判断统计检验是否适当，不自动生成显著性星号。
+样式集中在 `resources/chart_styles.json`（含通用与 Nature/Cell/Science 期刊栏宽模板）；配色使用色盲友好序列。校验器不读取渲染器的自报结论作为真值，而是重新加载源表并重算均值、SD/SEM、箱线四分位数及误差列。 Skill 不负责判断统计检验是否适当；显著性只渲染源表已有标记，不做检验、不造星号。
 
-最小示例见 `resources/example_minimal.md`，仅说明接口，不是正式案例答案。
+最小示例见 `resources/example_minimal.md`；三个数据形态自测题集见 `resources/case_gallery.md`；交付前逐项核对 `resources/checklist.md`；方法改进与创新边界见 `resources/method_notes.md`。均为示例与规范，不是正式案例答案。

@@ -9,10 +9,12 @@ import subprocess
 UNIT = re.compile(r"(\d+(?:\.\d+)?\s?(?:mg|ug|µg|ng|mM|uM|µM|nM|mL|µL|uL|h|hr|min|°C|kDa|bp))", re.I)
 GENE_CONTEXT = re.compile(r"\b([A-Z][A-Za-z0-9]{1,15}(?:-[A-Za-z0-9]+)?)\b(?=\s+(?:gene|protein|蛋白|基因))", re.I)
 ALLCAPS = re.compile(r"\b([A-Z][A-Z0-9]{1,15})\b")
-TOKEN = r"((?:[A-Za-z][A-Za-z0-9_+\-]*(?:\s+[A-Za-z][A-Za-z0-9_+\-]+){0,3}|[\u4e00-\u9fffA-Za-z0-9_+\-]{1,48}(?:\s+[A-Za-z][A-Za-z0-9_+\-]+)?))"
+TOKEN = r"((?:[A-Za-z][A-Za-z0-9_+\-]*(?:\s+[A-Za-z][A-Za-z0-9_+\-]*){0,3}|[\u4e00-\u9fffA-Za-z0-9_+\-]{1,48}(?:\s+[A-Za-z][A-Za-z0-9_+\-]*)?))"
 LEADING = re.compile(r"^(?:(?:因此|所以|然后|随后|之后|并且|同时|入核后|出核后|被激活后|活化后)\s*|(?:the|a|an|this|that|these|those|thus|therefore|then|and|also)\b\s*)", re.I)
 TRAILING = re.compile(r"[\s,，;；:：。\.]+$")
 IGNORED_ACRONYMS = {"PDF", "SVG", "PNG", "CSV", "JSON", "RGB", "TIFF", "EPS", "SEM", "SD", "CI"}
+HEDGE = re.compile(r"\b(?:may|might|could|possibly|likely|predicted|putative|potential(?:ly)?|suggests?|appears?)\b|可能|提示|预测|潜在|似乎", re.I)
+NEGATION = re.compile(r"\b(?:not|never|neither)\b|不|未|无", re.I)
 
 
 def extract_pdf(path):
@@ -49,6 +51,8 @@ def clean_endpoint(value):
     value = LEADING.sub("", (value or "").strip())
     value = TRAILING.sub("", value).strip()
     value = re.sub(r"^(?:by|to|into|through|via)\s+", "", value, flags=re.I)
+    value = re.sub(r"\s+(?:may|might|could|possibly|likely|reportedly|putatively)$", "", value, flags=re.I)
+    value = re.sub(r"\s*(?:可能|或许|似乎)$", "", value)
     value = re.sub(r"^(?:受体|蛋白|基因|激酶|复合物)\s+", "", value)
     value = re.sub(r"\s+(?:受体|蛋白|基因|激酶|复合物)$", "", value)
     value = re.sub(r"\s+(?:in|on|at|during|after|before)\s+(?:this|that|the|a|an)\b.*$", "", value, flags=re.I)
@@ -150,6 +154,9 @@ def main():
                     old["ambiguous"] = True
             if canonical != original and original not in old.get("aliases", []):
                 old.setdefault("aliases", []).append(original)
+            if old.get("text") != original:
+                old["ambiguous"] = True
+                old["case_variants"] = sorted(set(old.get("case_variants", []) + [old["text"], original]))
             return old
         item = {"id": "e%d" % len(candidates), "text": canonical,
                 "aliases": [original] if canonical != original else [],
@@ -180,11 +187,14 @@ def main():
                 old.setdefault("other_sources", []).append(src)
                 old.setdefault("other_evidence", []).append(match.group(0))
             return
+        prefix = doc["text"][max(0, match.start() - 40):match.start()]
+        prefix = re.split(r"[\n.!?。]", prefix)[-1]
+        strength = "inferred" if HEDGE.search(prefix + match.group(0)) else "reported"
         relation = {"from": source_entity["text"], "from_id": source_entity["id"],
                     "to": target_entity["text"], "to_id": target_entity["id"],
                     "type": rtype, "evidence": match.group(0), "source": src,
                     "confidence": 0.6, "direction": "undirected" if rtype == "binding" else "forward",
-                    "evidence_strength": "reported", "selected": bool(selected)}
+                    "evidence_strength": strength, "selected": bool(selected)}
         if target_entity.get("kind_detail") == "compartment" and rtype == "transport":
             relation["destination_compartment"] = target_entity["text"]
         relations.append(relation)
@@ -208,6 +218,15 @@ def main():
                 add_entity(match.group(1), "bio_entity", {"file": doc["name"], "span": [match.start(1), match.end(1)]},
                            0.45, in_scope(match) and len(text) < 6000)
 
+        fold_spans = [m.span() for m in
+                      re.finditer(r"([A-Za-z][\w.-]{1,30})(?:\s+(?:expression|protein|mRNA|levels?|表达|蛋白))?\s*"
+                                  r"(?:上调|增加|升高|下调|降低|upregulated?|increased?|downregulated?|decreased?)\s*"
+                                  r"(?:by\s*)?(\d+(?:\.\d+)?)\s*(倍|fold|%)", text, re.I)]
+
+        def in_fold_change(match):
+            return any(match.start() < end and match.end() > start
+                       for start, end in fold_spans)
+
         for rtype, verbs in lex["interaction_verbs"].items():
             verb = "(?:" + "|".join("(?:%s)" % v for v in verbs) + ")"
             patterns = [
@@ -217,6 +236,8 @@ def main():
             ]
             for pattern, passive in patterns:
                 for match in re.finditer(pattern, text, re.I):
+                    if in_fold_change(match) or NEGATION.search(match.group(0)):
+                        continue  # numeric changes and negated statements are not positive relations
                     left, right = clean_endpoint(match.group(1)), clean_endpoint(match.group(2))
                     if not passive and (re.search(r"\b(?:is|are|was|were)$", left, re.I) or
                                         re.match(r"by\b", right, re.I)):
@@ -227,10 +248,19 @@ def main():
                     add_relation(source, target, rtype, match, doc, in_scope(match))
 
         transport = lex.get("transport_without_object", [])
+        destination_words = [("核|nucle", "nucleus"), ("线粒体|mitochondri", "mitochondria"),
+                             ("高尔基|golgi", "golgi"), ("内质网|ER\\b|endoplasmic", "er"),
+                             ("溶酶体|lysosom", "lysosome"), ("胞质|cytoplas|cytosol", "cytoplasm")]
         for pattern in transport:
             expression = TOKEN + r"\s*(?:(?:被激活后|活化后)\s*)?(?:" + pattern + r")"
             for match in re.finditer(expression, text, re.I):
-                compartment = "nucleus" if re.search(r"核|nucle", match.group(0), re.I) else "cytoplasm"
+                if NEGATION.search(match.group(0)):
+                    continue
+                compartment = "cytoplasm"
+                for words, name in destination_words:
+                    if re.search(words, match.group(0), re.I):
+                        compartment = name
+                        break
                 add_relation(match.group(1), compartment, "transport", match, doc, in_scope(match))
 
         for match in re.finditer(

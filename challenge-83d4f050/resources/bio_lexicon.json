@@ -2,6 +2,11 @@
   "interaction_verbs": {
     "phosphorylation": ["磷酸化", "\\bphosphorylat\\w*"],
     "ubiquitination": ["泛素化", "\\bubiquitinat\\w*"],
+    "acetylation": ["乙酰化", "\\bacetylat\\w*"],
+    "methylation": ["甲基化", "\\bmethylat\\w*"],
+    "sumoylation": ["类泛素化", "SUMO化", "\\bsumoylat\\w*"],
+    "cleavage": ["切割", "裂解", "剪切", "\\bcleav\\w*"],
+    "degradation": ["降解", "\\bdegrad\\w*"],
     "activation": ["激活", "促进", "诱导", "上调", "增强", "\\bupregulat\\w*", "\\bactivat\\w*", "\\benhanc\\w*", "\\binduc\\w*", "\\bpromot\\w*"],
     "inhibition": ["抑制", "阻断", "敲低", "敲除", "下调", "降低", "\\binhibit\\w*", "\\brepress\\w*", "\\bblock\\w*", "\\bknockdown\\b", "\\bknockout\\b", "\\bdownregulat\\w*", "\\bdecreas\\w*"],
     "recruitment": ["募集", "\\brecruit\\w*"],
@@ -11,19 +16,25 @@
     "causality": ["导致", "引起", "造成", "\\bleads?\\s+to", "\\bresult\\w*\\s+in", "\\bcaus\\w+"]
   },
   "transport_without_object": [
-    "入核", "出核", "\\btranslocat\\w*\\s+to\\s+the\\s+nucleus\\b"
+    "入核", "出核", "入胞质", "入线粒体", "入内质网", "入高尔基体", "入溶酶体",
+    "\\btranslocat\\w*\\s+to\\s+the\\s+(?:nucleus|mitochondria|cytoplasm)\\b"
   ],
   "entity_context": {
-    "complex": "(?:复合物|complex\\b|mTORC[12]|NF-?κB)",
-    "biological_process": "(?:蛋白合成|转录活性|细胞凋亡|细胞增殖|protein synthesis|transcription|apoptosis|proliferation)",
+    "complex": "(?:复合物|复合体|complex\\b|mTORC[12]|NF-?κB)",
+    "biological_process": "(?:蛋白合成|转录活性|细胞凋亡|细胞增殖|细胞自噬|自噬|细胞分化|炎症反应|细胞周期|细胞迁移|protein synthesis|transcription|apoptosis|proliferation|autophagy|differentiation|inflammation|cell cycle|migration)",
     "gene": "(?:基因|gene\\b|mRNA|转录本|transcript|knockout|knockdown|敲除|敲低|过表达|overexpression)",
-    "protein": "(?:蛋白|protein\\b|磷酸化|泛素化|激酶|kinase|antibody|抗体|受体|receptor)",
+    "protein": "(?:蛋白|protein\\b|磷酸化|泛素化|激酶|kinase|磷酸酶|phosphatase|antibody|抗体|受体|receptor|转运体|transporter|通道|channel|配体|ligand)",
     "cell_type": "(?:细胞|cell\\b|neuron|macrophage|lymphocyte)"
   },
   "compartments": {
     "extracellular": ["胞外", "细胞外", "膜外", "extracellular", "outside cell"],
     "membrane": ["膜", "细胞膜", "质膜", "membrane", "plasma membrane"],
     "cytoplasm": ["胞质", "胞浆", "细胞质", "cytoplasm", "cytosol"],
+    "mitochondria": ["线粒体", "mitochondrion", "mitochondria", "mitochondrial"],
+    "er": ["内质网", "endoplasmic reticulum", "\\bER\\b"],
+    "golgi": ["高尔基体", "高尔基", "golgi"],
+    "lysosome": ["溶酶体", "lysosome", "lysosomal"],
+    "peroxisome": ["过氧化物酶体", "peroxisome", "peroxisomal"],
     "nucleus": ["核", "细胞核", "核内", "nucleus", "nuclear"]
   },
   "aliases": {

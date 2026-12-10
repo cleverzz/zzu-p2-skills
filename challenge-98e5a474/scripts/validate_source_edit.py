@@ -52,7 +52,10 @@ def main():
         editable = False
     checks.append({"check": "editable_text", "status": "pass" if editable else "fail"})
     exports = {e.get("format"): e for e in export.get("exports", [])}
-    missing = [fmt for fmt in ("png", "pdf") if exports.get(fmt, {}).get("status") != "ok"]
+    missing = [fmt for fmt in ("png", "pdf")
+               if exports.get(fmt, {}).get("status") != "ok" or
+               not os.path.isfile(exports.get(fmt, {}).get("path", "")) or
+               os.path.getsize(exports.get(fmt, {}).get("path", "")) == 0]
     checks.append({"check": "required_exports", "status": "pass" if not missing else "fail",
                    "missing_or_failed": missing})
     checks.append({"check": "journal_parameters", "status": "warn" if export.get("warnings") else "pass",

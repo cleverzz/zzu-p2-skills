@@ -7,6 +7,30 @@ import re
 
 TIME_HINT = re.compile(r"(time|day|week|month|year|小时|天|周|月|时间)", re.I)
 ERROR_HINT = re.compile(r"(?:^|[_\s])(sd|sem|se|std|stderr|ci95|error|err)(?:$|[_\s])|误差|标准差|标准误", re.I)
+SIG_HINT = re.compile(r"(?:^|[_\s])(sig|signif|significance|p|pval|p_value|qval|fdr)(?:$|[_\s])|显著性", re.I)
+SIG_VALUES = {"ns", "n.s", "n.s.", "*", "**", "***", "****"}
+
+
+def significance_semantics(column):
+    """A significance column holds markers from the source (ns/*/**/***/****).
+    We only render what the source provides; we never compute statistics."""
+    match = SIG_HINT.search(column)
+    return match is not None
+
+
+def significance_column(table):
+    """Detect a source column holding significance markers (ns/*/**/***/****).
+    Returns the column name or None; we only render source-provided markers."""
+    for c in table["columns"]:
+        if "min" in c or c.get("nulls", 0) >= table.get("n_rows", 1):
+            continue
+        name_hit = SIG_HINT.search(c["column"])
+        samples = [str(v).strip().lower() for v in c.get("sample_values", [])]
+        value_hit = samples and all(v in SIG_VALUES for v in samples)
+        if name_hit or value_hit:
+            if value_hit or (name_hit and samples and any(v in SIG_VALUES for v in samples)):
+                return c["column"]
+    return None
 
 
 def error_semantics(column):
@@ -35,6 +59,7 @@ def requested_type(text):
     patterns = [
         ("box", r"箱线图|箱式图|box\s*plot|boxplot"),
         ("heatmap", r"热图|heatmap|heat\s*map"),
+        ("pie", r"饼图|pie\s*chart|\bpie\b|扇区"),
         ("scatter", r"散点图|scatter"),
         ("line", r"折线图|曲线图|line\s*chart|line\s*plot"),
         ("bar", r"柱状图|条形图|柱图|bar\s*chart|bar\s*plot"),
@@ -43,6 +68,32 @@ def requested_type(text):
         if re.search(pattern, text, re.I):
             return name
     return None
+
+
+JOURNAL_HINTS = [
+    ("nature", r"nature|自然"),
+    ("cell", r"\bcell(?:\s+(?:press|journal|style|format|single|double)|\s*期刊)|细胞出版社"),
+    ("science", r"science|科学杂志"),
+]
+WIDTH_HINTS = [
+    ("double", r"双栏|double\s*column|full\s*width|整栏"),
+    ("single", r"单栏|single\s*column"),
+]
+
+
+def requested_journal(text):
+    journal = next((name for name, pattern in JOURNAL_HINTS if re.search(pattern, text, re.I)), None)
+    if not journal:
+        return None
+    width = next((w for w, pattern in WIDTH_HINTS if re.search(pattern, text, re.I)), "single")
+    key = "%s_%s" % (journal, width)
+    aliases = {"nature_single": "nature_single_89mm_300dpi",
+               "nature_double": "nature_double_183mm_300dpi",
+               "cell_single": "cell_single_85mm_300dpi",
+               "cell_double": "double_column_300dpi",
+               "science_single": "science_single_58mm_300dpi",
+               "science_double": "double_column_300dpi"}
+    return aliases.get(key)
 
 
 def mark_integer_axis(spec, table):
@@ -59,12 +110,17 @@ def pick(table, task_text):
     nums = [c for c in nums_all if not ERROR_HINT.search(c["column"])]
     errors = [c for c in nums_all if ERROR_HINT.search(c["column"])]
     cats = [c for c in columns if "min" not in c and c["nulls"] < table["n_rows"]]
+    sig_detected = significance_column(table)
+    if sig_detected:
+        cats = [c for c in cats if c["column"] != sig_detected]
     if not nums:
         return None
     explicit = requested_type(task_text)
+    mean_text = re.sub(r"\b[\w-]*(?:sd|sem|std|stderr|ci95)\b|\b(?:error|err)\b", " ",
+                       task_text, flags=re.I)  # 误差列名（如 mean_sd）不代表聚合请求
     spec = {"data_file": table["file"], "chart_type": explicit or "bar",
             "x": None, "y": None, "series": None, "facet": None,
-            "aggregation": "mean" if wants_mean(task_text) else "none",
+            "aggregation": "mean" if wants_mean(mean_text) else "none",
             "formats": ["svg", "png", "pdf"], "change_records": []}
 
     if explicit == "heatmap":
@@ -87,6 +143,11 @@ def pick(table, task_text):
         spec.update({"x": nums[0]["column"], "y": nums[1]["column"]})
         if cats:
             spec["series"] = cats[0]["column"]
+        return mark_integer_axis(spec, table)
+
+    if explicit == "pie":
+        if cats:
+            spec.update({"x": cats[0]["column"], "y": nums[0]["column"]})
         return mark_integer_axis(spec, table)
 
     if explicit == "box":
@@ -152,6 +213,21 @@ def pick(table, task_text):
                         spec["error_type"] = error_semantics(ecol)
         if mapping:
             spec["error_columns"] = mapping
+    sig_col = significance_column(table)
+    if sig_col:
+        spec["significance_column"] = sig_col
+        spec.setdefault("change_records", []).append(
+            {"revision": spec.get("revision", 1), "action": "inference",
+             "note": "significance_column=%s renders source-provided markers only; "
+                     "no statistical test is computed or implied" % sig_col})
+    if spec.get("chart_type") == "bar" and re.search(r"堆积|堆叠|stacked", task_text, re.I):
+        spec["stacked"] = True
+        spec.setdefault("change_records", []).append(
+            {"revision": spec.get("revision", 1), "action": "inference",
+             "note": "stacked bars requested by task text; verify stacking semantics against the source data"})
+        if spec.get("y") and not spec.get("series") and not spec.get("series_columns") and len(nums) >= 2:
+            spec["series_columns"] = [c["column"] for c in nums]
+            spec["y"] = None
     return mark_integer_axis(spec, table)
 
 
@@ -185,13 +261,18 @@ def main():
     spec["case_id"] = summary["case_id"]
     spec.setdefault("revision", 1)
     spec["inferred"] = True
+    spec["reviewed"] = False
     spec["change_records"] = spec.get("change_records", []) + [
         {"revision": spec["revision"], "action": "inference",
          "note": "Proposal only; agent must verify chart type, fields, units, aggregation and error semantics against the task."}]
     if args.styles and os.path.exists(args.styles):
         with open(args.styles, encoding="utf-8") as f:
             styles = json.load(f)
-        spec["style_preset"] = "single_column_300dpi" if "single_column_300dpi" in styles else list(styles)[0]
+        journal = requested_journal(task_text)
+        if journal and journal in styles:
+            spec["style_preset"] = journal
+        else:
+            spec["style_preset"] = "single_column_300dpi" if "single_column_300dpi" in styles else list(styles)[0]
     with open(spec_path, "w", encoding="utf-8") as f:
         json.dump(spec, f, ensure_ascii=False, indent=2)
     print("wrote %s; type=%s data=%s" % (spec_path, spec.get("chart_type"), spec.get("data_file")))

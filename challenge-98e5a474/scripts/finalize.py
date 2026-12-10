@@ -48,6 +48,7 @@ def main():
         "source_version": summary.get("source_version", "unspecified"),
         "generated_at": datetime.datetime.utcnow().isoformat() + "Z",
         "source_files": source_files,
+        "reviewed": bool(er.get("reviewed")),
         "entities": [{"id": e.get("id"), "text": e.get("text"), "selected": e.get("selected"),
                       "source": e.get("source"), "confidence": e.get("confidence")}
                      for e in er.get("entities", [])],
@@ -87,7 +88,8 @@ def main():
         "change_records": (edit.get("operations", []) if edit_mode else (er.get("change_records") or []) + [
             {"step": "render", "nodes": len(layout.get("nodes", [])), "edges": len(layout.get("edges", []))}
         ]) + [{"step": "export", "successful_formats": exports}],
-        "assumptions": [],
+        "assumptions": [] if er.get("reviewed") else
+            ["entities/relations are extraction candidates; agent scientific review (reviewed=true) is required before treating the figure as evidence"],
     }
     values = dict(deliverables)
     values.update({"case_id": result["case_id"], "status": status, "main_result": result["main_result"],

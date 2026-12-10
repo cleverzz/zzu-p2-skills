@@ -43,6 +43,7 @@ def main():
         "source_files": [{"name": m.get("name"), "sha256": m.get("sha256"), "bytes": m.get("bytes")}
                          for m in summary.get("materials", [])],
         "spec_revision": spec.get("revision"),
+        "reviewed": bool(spec.get("reviewed")),
         "elements_mapped": len(mapping.get("elements", [])),
         "renderer": "source-preserving SVG edit" if edit_mode else "matplotlib",
         "source_edit": edit or None,

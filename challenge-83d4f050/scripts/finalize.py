@@ -56,6 +56,7 @@ def main():
                      for e in er.get("entities", [])],
         "relations": [{"from": r.get("from"), "to": r.get("to"), "type": r.get("type"),
                        "direction": r.get("direction"), "evidence": r.get("evidence"),
+                       "evidence_strength": r.get("evidence_strength") or "reported",
                        "source": r.get("source"), "selected": r.get("selected")}
                       for r in er.get("relations", [])],
         "data_values": er.get("data_values", []),
@@ -94,7 +95,8 @@ def main():
         "change_records": (edit.get("operations", []) if edit_mode else (er.get("change_records") or []) + [
             {"step": "render", "nodes": len(layout.get("nodes", [])), "edges": len(layout.get("edges", []))}
         ]) + [{"step": "export", "successful_formats": exports}],
-        "assumptions": [],
+        "assumptions": [] if er.get("reviewed") else
+            ["entities/relations are extraction candidates; agent scientific review (reviewed=true) is required before treating the figure as evidence"],
     }
     values = dict(deliverables)
     values.update({"case_id": result["case_id"], "status": status, "main_result": result["main_result"],

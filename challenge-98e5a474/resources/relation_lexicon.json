@@ -1,7 +1,11 @@
 {
   "relation_direction_words": {
-    "activation": ["激活", "促进", "诱导", "upregulate", "activate", "enhance", "induce", "promote"],
-    "inhibition": ["抑制", "阻断", "敲低", "敲除", "inhibit", "repress", "block", "knockdown", "knockout"],
+    "activation": ["激活", "促进", "诱导", "上调", "增强", "upregulate", "activate", "enhance", "induce", "promote"],
+    "inhibition": ["抑制", "阻断", "敲低", "敲除", "下调", "降低", "inhibit", "repress", "block", "knockdown", "knockout", "downregulate"],
+    "phosphorylation": ["磷酸化", "phosphorylate"],
+    "ubiquitination": ["泛素化", "ubiquitinate"],
+    "transport": ["转运到", "转运至", "转位到", "转位至", "导入", "translocate to", "transport to", "translocate into", "transport into"],
+    "degradation": ["降解", "degrade"],
     "binding": ["结合", "bind", "associate", "interact"],
     "containment": ["包含", "包括", "consist of", "contain", "comprise", "由...组成"],
     "sequence": ["然后", "随后", "之后", "next", "then", "followed by"],

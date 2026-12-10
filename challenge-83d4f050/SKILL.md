@@ -31,9 +31,10 @@ python3 "$SKILL_DIR/scripts/extract_bio.py" /app/work --materials /input
 
 打开 `/app/work/entities_relations.json`，对照原任务和材料逐项复核：
 
-- `entities[]`：仅目标需要的项目设 `selected=true`。检查 `kind_detail`（gene/protein/complex/cell_type/biological_process/compartment）；同名基因与蛋白有歧义时拆分 ID 并用关系的 `from_id/to_id` 明确连接，或标 `ambiguity_resolved=true` 并记录理由。基因斜体、蛋白正体，别名不能擅自合并家族成员。
-- `relations[]`：`from` 是作用发出端，`to` 是接收端。`A 被 B 抑制` 与 `A is inhibited by B` 必须是 `from=B,to=A,type=inhibition`；binding 为 `undirected`，其余关系为 `forward`。激活用箭头、抑制用平头、结合用菱形、磷酸化/泛素化带 P/Ub，募集和转运与激活区分开。漏项可补，但每项必须有 `evidence` 和 `source={file,span:[start,end]}`。
-- 区室：只有材料明确支持时才填实体的 `compartment`（extracellular/membrane/cytoplasm/nucleus）及 `compartment_source`。跨膜受体不能仅因名称含 receptor 就猜位置；转运到核不等于组成性核定位。无法确定保持 `compartment=null`，图面显示 unspecified。
+- `entities[]`：仅目标需要的项目设 `selected=true`。检查 `kind_detail`（gene/protein/complex/cell_type/biological_process/compartment）；同名基因与蛋白有歧义或候选带 `case_variants` 时拆分 ID 并用关系的 `from_id/to_id` 明确连接，或标 `ambiguity_resolved=true` 并记录理由。基因斜体、蛋白正体，别名不能擅自合并家族成员或大小写变体。命名遵循来源材料原文；材料给出来源物种时遵循相应书写规范（如人源基因全大写斜体、鼠源首字母大写斜体），不擅自改写材料未要求的名称。
+- `relations[]`：`from` 是作用发出端，`to` 是接收端。`A 被 B 抑制` 与 `A is inhibited by B` 必须是 `from=B,to=A,type=inhibition`；binding 为 `undirected`，其余关系为 `forward`。符号与类型一一对应：激活=箭头、抑制=平头、结合=无向菱形、磷酸化/泛素化/乙酰化/甲基化/SUMO化分别带 P/Ub/Ac/Me/Su 徽标、切割与降解=平头（灰阶）、募集和转运与激活区分（虚线箭头）。漏项可补，但每项必须有 `evidence` 和 `source={file,span:[start,end]}`。
+- `evidence_strength`：材料直接陈述的关系保持 `reported`；由材料间接推断或预测的关系（如"可能""提示""is predicted to"）设为 `inferred`，图中以点线渲染并出现在图例"inferred / predicted"项中，同时写入 `uncertainty`。不得把推断关系画成与直接证据同等的实线。
+- 区室：只有材料明确支持时才填实体的 `compartment`（extracellular/membrane/cytoplasm/mitochondria/er/golgi/lysosome/peroxisome/nucleus）及 `compartment_source`。跨膜受体不能仅因名称含 receptor 就猜位置；转运到核不等于组成性核定位。无法确定保持 `compartment=null`，图面显示 unspecified。区室分区中 membrane 带渲染为脂质双分子层（两条平行线），`compartment=membrane` 且有来源的受体/通道节点居中横跨双分子层，不再落在普通虚线框内。
 - 范围：目标图之外的候选保持 `selected=false`。无法判断的关系不要画，写入 `uncertainty` 或 `change_records`。
 - 数值：`data_values[]` 只保留真实来源数值。需要颜色编码时，将 `data_encoding` 设为 `{"property":"fill","label":"...","values":{"e0":-1.0},"sources":{"e0":{"file":"data.csv","span":[20,35]}}}`；每个值必须对应选中实体、真实数值和来源，不根据显著性或表达量猜数。
 - 标题写入顶层 `title`。复核完成后设 `reviewed=true`，并追加 `change_records`，说明选择、纠错和未解决项。
@@ -44,12 +45,12 @@ python3 "$SKILL_DIR/scripts/extract_bio.py" /app/work --materials /input
 python3 "$SKILL_DIR/scripts/build_pathway.py" /app/work --out /app/output/pathway.svg
 python3 "$SKILL_DIR/scripts/export_check.py" /app/output/pathway.svg \
   --formats png,pdf --params "$SKILL_DIR/resources/journal_presets.json" \
-  --preset single_column_300dpi
+  --preset auto
 python3 "$SKILL_DIR/scripts/validate_diagram.py" /app/work /app/output
 python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 ```
 
-布局按前向边拓扑分层；只有关闭已有路径的一条边作为反馈边外侧绕行，不能把整个环的每条边都标成反馈。明确区室使用分区通道，未知区室不默认胞质。最后打开 PNG/PDF 预览，检查箭头、文字、遮挡、跨区室连线与图例；`validation.json` 有 fail 时修复，或将最终状态如实降为 partial。
+布局按前向边拓扑分层；只有关闭已有路径的一条边作为反馈边外侧绕行，不能把整个环的每条边都标成反馈。明确区室使用分区通道，未知区室不默认胞质。`--preset auto` 依次检查单栏、双栏的实际缩放字号和线宽并选择首个合规预设；任务明确指定期刊/栏宽时必须改用指定预设，不得用 auto 覆盖。最后打开 PNG/PDF 预览，检查箭头、文字、遮挡、跨区室连线与图例；`validation.json` 有 fail 时修复，或将最终状态如实降为 partial。
 
 ## 源保留编辑既有 SVG
 
@@ -82,7 +83,7 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 - `pathway.svg`：真实 `<text>/<tspan>`，按 compartments/edges/nodes/legend 和每个实体/关系分组，关键图元带来源注释。
 - `pathway.png`、`pathway.pdf`：实际渲染的预览与导出件；PNG 记录尺寸、DPI 和 RGB，PDF 区分矢量与位图后备。
 - `entities_relations.json`、`provenance.json`：实体类型、方向、区室、数值、来源、版本、复核和修改记录。
-- `pathway_layout.json`、`pathway.export_report.json`、`validation.json`：布局、未解析关系、重叠、交叉、导出参数及逐项检查。
+- `pathway_layout.json`、`pathway.export_report.json`、`validation.json`：布局、未解析关系、节点边界一致性、图例边界、直线/曲线/反馈路径交叉与穿节点、修饰徽标位置、导出参数及逐项检查。
 - `result.json`：包含 `case_id`、真实 `status`、`main_result`、`editable_source`、`exports`、`mapping`、`sources`、`uncertainty`、`change_records`，以及原 `output_contract` 的全部顶层字段。路径填实际文件名；空图、缺复核、缺导出不得标 complete。
 
 ## 依赖、异常与限制
@@ -91,4 +92,4 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 
 材料缺失、不可读、目标范围不明、实体歧义、来源冲突和数据矛盾分别记录；未知关系或区室不猜。图元过多时按任务的自然机制拆面板，不缩小到不可读。复杂三维结构只降级为有证据的二维关系，不虚构空间位置。
 
-`resources/bio_lexicon.json` 只负责候选识别，`journal_presets.json` 定义输出预设。最小输入、复核示例和示意输出见 `resources/example_minimal.md`，不是正式案例答案。
+`resources/bio_lexicon.json` 只负责候选识别，`journal_presets.json` 定义输出预设。最小输入、复核示例和示意输出见 `resources/example_minimal.md`；三个通路结构自测题集见 `resources/case_gallery.md`；交付前逐项核对 `resources/checklist.md`；方法改进与创新边界见 `resources/method_notes.md`。均为示例与规范，不是正式案例答案。

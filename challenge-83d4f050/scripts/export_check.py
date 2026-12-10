@@ -39,7 +39,7 @@ def render(svg_path, out_path, fmt, preset):
         commands.append(["inkscape", svg_path, "--export-filename=" + out_path])
     if fmt == "png" and shutil.which("magick"):
         commands.append(["magick", "-background", "white", svg_path,
-                         "-resize", "%dx%d" % (target_width, target_height), out_path])
+                         "-resize", "%dx" % target_width, out_path])
     if fmt == "pdf" and shutil.which("magick"):
         commands.append(["magick", "-background", "white", svg_path, out_path])
     for command in commands:
@@ -70,6 +70,17 @@ def analyze_svg(svg_path):
     }
 
 
+def scaled_parameters(svg_path, preset):
+    if not preset:
+        return None, None
+    analysis = analyze_svg(svg_path)
+    width, _ = svg_size(svg_path)
+    scale = (preset["width_mm"] / 25.4 * 96) / width if width else 1.0
+    font = analysis["min_font_size_px"] * 0.75 * scale if analysis["min_font_size_px"] is not None else None
+    line = analysis["min_stroke_width_px"] * 0.75 * scale if analysis["min_stroke_width_px"] is not None else None
+    return font, line
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("svg")
@@ -79,9 +90,21 @@ def main():
     args = ap.parse_args()
     with open(args.params, encoding="utf-8") as f:
         presets = json.load(f)
+    requested_preset = args.preset
+    if args.preset == "auto":
+        args.preset = "double_column_300dpi"
+        for name in ("single_column_300dpi", "double_column_300dpi"):
+            candidate = presets.get(name, {})
+            font, line = scaled_parameters(args.svg, candidate)
+            font_ok = font is None or font >= candidate.get("min_font_pt", 7)
+            line_ok = line is None or line >= candidate.get("min_line_width_pt", 0.5)
+            if font_ok and line_ok:
+                args.preset = name
+                break
     preset = presets.get(args.preset, {})
     report = {"svg": analyze_svg(args.svg), "preset_name": args.preset,
-              "preset": preset, "exports": [], "warnings": []}
+              "requested_preset_name": requested_preset, "preset": preset,
+              "exports": [], "warnings": []}
     try:
         from PIL import Image
     except ImportError:

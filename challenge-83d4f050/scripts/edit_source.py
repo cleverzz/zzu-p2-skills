@@ -43,11 +43,22 @@ def set_text(text, operation):
     element_id = operation["id"]
     pattern = re.compile(r'(<text\b[^>]*\bid="' + re.escape(element_id) + r'"[^>]*>)(.*?)(</text>)', re.S)
     matches = list(pattern.finditer(text))
+    if not matches:
+        # also accept an id on the wrapping <g>, as produced by build_diagram.py/build_pathway.py
+        pattern = re.compile(r'(<g\b[^>]*\bid="' + re.escape(element_id) + r'"[^>]*>\s*<text\b[^>]*>)(.*?)(</text>)', re.S)
+        matches = list(pattern.finditer(text))
     if len(matches) != 1:
         raise ValueError("text id %r matched %d elements" % (element_id, len(matches)))
     match = matches[0]
-    replacement = match.group(1) + html.escape(str(operation["text"])) + match.group(3)
-    return text[:match.start()] + replacement + text[match.end():], {"old": match.group(2), "new": operation["text"]}
+    content = match.group(2)
+    tspan = re.search(r"<tspan[^>]*>", content)
+    if tspan:
+        # keep the first tspan shell so positioning attributes survive the edit
+        replacement = (match.group(1) + tspan.group(0) + html.escape(str(operation["text"])) +
+                       "</tspan>" + match.group(3))
+    else:
+        replacement = match.group(1) + html.escape(str(operation["text"])) + match.group(3)
+    return text[:match.start()] + replacement + text[match.end():], {"old": content, "new": operation["text"]}
 
 
 def replace_text(text, operation):

@@ -37,11 +37,21 @@ def main():
     selected_entities = [e for e in er.get("entities", [])
                          if e.get("selected", e.get("kind") != "unit_value") and e.get("kind") != "unit_value"]
     selected_relations = [r for r in er.get("relations", []) if r.get("selected", True)]
+    checks.append({"check": "nonempty_result", "status": "pass" if selected_entities and layout.get("nodes") else "fail",
+                   "selected_entities": len(selected_entities), "drawn_nodes": len(layout.get("nodes", []))})
+    checks.append({"check": "scientific_review", "status": "pass" if er.get("reviewed") else "fail",
+                   "reviewed": bool(er.get("reviewed"))})
     unresolved = layout.get("unresolved_relations", [])
     checks.append({"check": "relation_coverage", "status": "pass" if not unresolved else "fail",
                    "selected_relations": len(selected_relations),
                    "drawn_relations": len(layout.get("edges", [])),
                    "unresolved": unresolved})
+    bad_direction = [r for r in selected_relations
+                     if (r.get("type") == "binding" and r.get("direction") != "undirected") or
+                     (r.get("type") != "binding" and r.get("direction") != "forward")]
+    checks.append({"check": "relation_direction", "status": "pass" if not bad_direction else "fail",
+                   "invalid": [{"from": r.get("from"), "to": r.get("to"), "type": r.get("type"),
+                                "direction": r.get("direction")} for r in bad_direction]})
 
     sourced_entities = [e for e in selected_entities if e.get("source", {}).get("file") and
                         isinstance(e.get("source", {}).get("span"), list)]
@@ -51,16 +61,69 @@ def main():
     sourced = len(sourced_entities) + len(sourced_relations)
     checks.append({"check": "source_coverage", "status": "pass" if total and sourced == total else "fail",
                    "sourced": sourced, "total": total})
+    ambiguous = [e.get("text") for e in selected_entities
+                 if e.get("ambiguous") and not e.get("ambiguity_resolved")]
+    checks.append({"check": "entity_disambiguation", "status": "pass" if not ambiguous else "fail",
+                   "unresolved": ambiguous})
+    scope = {item.get("file"): item.get("spans", []) for item in er.get("scope_ranges", [])}
+    outside = []
+    for relation in selected_relations:
+        source = relation.get("source") or {}
+        if source.get("file") in scope:
+            start = source.get("span", [None, None])[0]
+            if not any(lo <= start < hi for lo, hi in scope[source["file"]]):
+                outside.append(relation.get("evidence"))
+    missing_scope = bool(er.get("target_figure")) and not scope and any(
+        (r.get("source") or {}).get("file") not in ("case.json", "task.md") for r in selected_relations)
+    checks.append({"check": "target_figure_scope", "status": "pass" if not outside and not missing_scope else "fail",
+                   "target": er.get("target_figure"), "out_of_scope": outside,
+                   "target_ranges_not_found": missing_scope})
 
     overlaps = layout.get("node_overlaps", [])
     checks.append({"check": "node_overlap", "status": "pass" if not overlaps else "fail",
                    "overlaps": overlaps})
+    canvas = layout.get("canvas") or {}
+    legend = layout.get("legend_bounds") or {}
+    legend_outside = bool(legend) and (legend.get("x", -1) < 0 or legend.get("y", -1) < 0 or
+        legend.get("x", 0) + legend.get("width", 0) > canvas.get("width", 0) + 0.1 or
+        legend.get("y", 0) + legend.get("height", 0) > canvas.get("height", 0) + 0.1)
+    checks.append({"check": "legend_canvas_bounds", "status": "fail" if legend_outside else "pass",
+                   "legend_bounds": legend or None})
+    parallel_groups = {}
+    for edge in layout.get("edges", []):
+        key = tuple(sorted((edge.get("from"), edge.get("to"))))
+        parallel_groups.setdefault(key, []).append(edge)
+    unseparated = [list(key) for key, group in parallel_groups.items()
+                   if len(group) > 1 and not any(e.get("feedback") for e in group) and
+                   all(not e.get("parallel_offset") for e in group)]
+    checks.append({"check": "parallel_edge_separation", "status": "fail" if unseparated else "pass",
+                   "unseparated": unseparated})
     crossings = layout.get("straight_edge_crossings")
     checks.append({"check": "edge_crossings", "status": "pass" if crossings == 0 else "warn",
                    "count": crossings})
+    edge_nodes = layout.get("edge_node_intersections", [])
+    checks.append({"check": "edge_node_intersection", "status": "pass" if not edge_nodes else "fail",
+                   "intersections": edge_nodes})
+
+    encoding = er.get("data_encoding") or {}
+    encoding_errors = []
+    if encoding:
+        selected_ids = {e["id"] for e in selected_entities}
+        sources = encoding.get("sources") or {}
+        for eid, value in (encoding.get("values") or {}).items():
+            if eid not in selected_ids or not isinstance(value, (int, float)):
+                encoding_errors.append(eid)
+            source = sources.get(eid) or {}
+            if not source.get("file") or not isinstance(source.get("span"), list):
+                encoding_errors.append(eid + ":source")
+    checks.append({"check": "data_encoding", "status": "pass" if not encoding_errors else "fail",
+                   "configured": bool(encoding), "errors": encoding_errors})
 
     exports = {e.get("format"): e for e in export.get("exports", [])}
-    missing = [fmt for fmt in ("png", "pdf") if exports.get(fmt, {}).get("status") != "ok"]
+    missing = [fmt for fmt in ("png", "pdf")
+               if exports.get(fmt, {}).get("status") != "ok" or
+               not os.path.isfile(exports.get(fmt, {}).get("path", "")) or
+               os.path.getsize(exports.get(fmt, {}).get("path", "")) == 0]
     checks.append({"check": "required_exports", "status": "pass" if not missing else "fail",
                    "missing_or_failed": missing})
     if exports.get("png", {}).get("status") == "ok":
