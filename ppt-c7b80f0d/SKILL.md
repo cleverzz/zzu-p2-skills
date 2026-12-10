@@ -1,0 +1,67 @@
+---
+name: paper-to-academic-deck
+description: 将真实论文和研究材料转成固定受众/时长/页数的可编辑学术 PPT，保留实际模板母版与布局、逐页主张、图表来源、非重复演讲备注、真实 PDF/逐页 PNG 预览和版本记录；也支持既有 deck 的源保留局部编辑。遇到“论文转 PPT”“按模板做学术汇报”“修改既有演示稿”时必须使用。
+---
+
+# Paper-to-Academic-Deck
+
+## 实际工作单优先
+
+读取 `/input/case.json`、`/input/task.md` 与全部材料，确认受众、时长、**准确页数**、模板和起始 deck。中间文件放 `/app/work`，最终放 `/app/output`。PDF 必须实际读取；图和表用 PDF 渲染/OCR/Office 工具提取。不得按印象补数字、图表编号或结论。
+
+## 900 秒交付优先级
+
+按所选生成或源编辑分支，先完成一轮“可编辑 PPTX→真实 PDF/逐页 PNG→validation→finalize”，确保 `result.json` 尽早存在；再集中修复失败页和目检问题，不反复重建整稿。渲染工具不可用时保留 PPTX、证据映射和具体限制，以 `partial` 收尾，不把 XML 可解析冒充视觉合格。
+
+## 论文生成 PPT
+
+```bash
+SKILL_DIR=/skills/weekly-skill
+mkdir -p /app/work /app/output
+python3 "$SKILL_DIR/scripts/parse_case.py" /input/case.json /input/task.md --workdir /app/work
+python3 "$SKILL_DIR/scripts/extract_story.py" /app/work --materials /input
+```
+
+复核 `/app/work/deck_spec.json`，不是直接渲染自动候选：
+
+- 一页一个主张，按“问题→方法→关键证据→结论/限制”重排，不按论文段落切页。满足 `requested_slide_count`，保留受众与时长。
+- 每页 1–5 个短要点，数字、单位、图表编号和条件与原文一致。每页 `evidence[]` 必须有 `file/span`；图像在 `image.path` 指向材料中的真实 PNG/JPEG，PDF/矢量图先用工具渲染，禁止占位图或编造曲线。
+- `notes` 写过渡、强调点和补充证据，不得复制页面要点。无法确定的内容写入不确定性，不伪造来源。
+- `template` 填实际 `.pptx`。复核后设 `reviewed=true`，记录 `change_records`。
+
+```bash
+python3 "$SKILL_DIR/scripts/build_deck.py" /app/work --materials /input --out /app/output/presentation.pptx
+python3 "$SKILL_DIR/scripts/render_deck.py" /app/output/presentation.pptx --slides <实际页数>
+python3 "$SKILL_DIR/scripts/validate_deck.py" /app/work /app/output --materials /input
+```
+
+生成器直接写 Open XML，保留模板的 `slideMasters/slideLayouts/theme`，替换幻灯片与备注页；模板原本没有 notesMaster 时，使用 `resources/notes_master.xml` 和独立 theme 补齐。重复渲染前会清理旧 PNG，避免误用历史预览。打开逐页 PNG 检查溢出、裁图、字体、图表编号和模板，再在 `render_report.json` 将 `visual_review` 改为实际检查记录并重跑 validate。
+
+```bash
+python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
+```
+
+## 既有 deck 的源保留编辑
+
+编辑/适配已有 PPTX 时，不运行生成器。先检查每页 shape id 和备注，在 `/app/work/deck_edit_plan.json` 写最小计划：`source_file` 加 operations，每项含 slide 和来源。支持 `set_text`（按 shape id）、`replace_text`（精确旧文本和 expected 数量）、`set_notes`。不得借局部编辑重排母版或重建全稿。
+
+```bash
+python3 "$SKILL_DIR/scripts/edit_deck.py" /app/work/deck_edit_plan.json --materials /input --out /app/output/presentation.pptx
+python3 "$SKILL_DIR/scripts/diff_deck.py" /app/output/source_original.pptx /app/output/presentation.pptx \
+  --plan /app/work/deck_edit_plan.json --out /app/output/deck_diff.json
+python3 "$SKILL_DIR/scripts/render_deck.py" /app/output/presentation.pptx --slides <实际页数>
+python3 "$SKILL_DIR/scripts/validate_deck.py" /app/work /app/output --materials /input
+python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
+```
+
+保留 `source_original.pptx`、计划与 `deck_edit_report.json`；同时提供更新后的 `deck_spec.json/slide_map.json` 再校验和收尾。
+
+## 多轮迭代与回退
+
+每轮使用独立 work/output 目录，保留上一版 PPTX、计划和 diff；下一轮把上一版作为 `source_file`，不得覆盖唯一原稿。回退时复制对应 `source_original.pptx` 为新的工作版本并记录原因，不篡改历史哈希。最终写 `version_history.json`（版本、来源、操作、哈希、渲染状态），`finalize.py` 会将其纳入交付契约。
+
+## 输出与失败处理
+
+`presentation.pptx`（可编辑页面与备注）、`presentation.pdf`、`preview/` 逐页 PNG、`deck_spec.json`、`slide_map.json`、`speaker_notes.md`、模板/渲染/校验报告、`provenance.json` 和真实 `result.json`。原 `output_contract` 顶层字段必须填实际值；缺页、缺证据、缺备注、模板丢失或未渲染不得 complete。
+
+核心生成仅需 Python 3 标准库，图像适配可用 Pillow。渲染使用 LibreOffice 或 PowerPoint；两者不可用时保留 PPTX 并标 partial，不把 ZIP/XML 检查冒充视觉质量。最小示意见 `resources/example_minimal.md`。

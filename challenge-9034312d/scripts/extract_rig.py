@@ -10,11 +10,12 @@ Outputs workdir/rig_structure.json:
 Direction words (lexicon) decide arrow direction; connections not explicitly
 stated are NOT created (optionally marked inferred by caller).
 """
-import argparse, json, os, re, sys
+import argparse, json, os, re, subprocess, sys
 
 LEX = os.path.join(os.path.dirname(__file__), "..", "resources", "rig_lexicon.json")
 
 STEP_PAT = re.compile(r"(?:步骤|step|Stage|阶段)?\s*(\d{1,2})\s*[.:：、]?\s*([^\n。；;]{4,80})", re.I)
+PHASE_PAT = re.compile(r"(?:阶段|Phase|Stage)\s*(\d{1,2})\s*[.:：、]?\s*([^\n。；;]{2,80})", re.I)
 CONNECT_PAT = re.compile(
     r"([A-Za-z0-9\u4e00-\u9fff][\w\u4e00-\u9fff./-]{0,29}?)\s*"
     r"(连接|接入|通过|经|通向|流入|流入到|进入|通入|接到|连到|连接到|回流至|回流|循环至|返回|feeds? into|connects? to|flows? into|inlet to|outlet to|linked to|attached to|recycle[sd]? to|returned to)"
@@ -39,6 +40,31 @@ def direction_of(text):
             return "forward"
     return "unspecified"
 
+def read_material(path):
+    if path.lower().endswith(".pdf"):
+        try:
+            proc = subprocess.run(["pdftotext", "-layout", path, "-"], check=True,
+                                  stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
+            return proc.stdout.decode("utf-8", errors="replace")
+        except Exception:
+            for module in ("pypdf", "PyPDF2"):
+                try:
+                    mod = __import__(module)
+                    return "\n".join((page.extract_text() or "") for page in mod.PdfReader(path).pages)
+                except ImportError:
+                    continue
+                except Exception as exc:
+                    print("warn: PDF extraction failed: %s" % exc, file=sys.stderr)
+                    return ""
+            print("warn: PDF not extracted; use pdftotext or pypdf", file=sys.stderr)
+            return ""
+    try:
+        with open(path, encoding="utf-8", errors="replace") as f:
+            return f.read()
+    except OSError:
+        return ""
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("workdir"); ap.add_argument("--materials", default="/input")
@@ -46,7 +72,7 @@ def main():
     lex = json.load(open(LEX, encoding="utf-8"))
     summary = json.load(open(os.path.join(a.workdir, "case_summary.json"), encoding="utf-8"))
 
-    parts, steps, edges, seen = [], [], [], set()
+    parts, steps, phases, edges, seen = [], [], [], [], set()
     def part(name, src, kind="unit"):
         key = name.strip().lower()
         if not key or key in seen or len(name.strip()) < 1 or len(name.strip()) > 32:
@@ -55,12 +81,15 @@ def main():
         parts.append({"id": f"p{len(parts)}", "name": name.strip(), "kind": kind, "source": src})
 
     for m in summary["materials"]:
-        try:
-            text = open(m["path"], encoding="utf-8", errors="replace").read()
-        except OSError:
+        text = read_material(m["path"])
+        if not text:
             continue
-        if not text or m["path"].lower().endswith(".pdf"):
-            continue
+        # phases (technical routes; agent adds only source-backed methods/milestones)
+        for mm in PHASE_PAT.finditer(text):
+            number = int(mm.group(1))
+            phases.append({"id": "phase%d" % number, "name": "Phase %d" % number,
+                           "goal": mm.group(2).strip(), "methods": [], "milestones": [],
+                           "source": {"file": m["name"], "span": [mm.start(), mm.end()]}})
         # steps (order = appearance order)
         for mm in STEP_PAT.finditer(text):
             steps.append({"n": int(mm.group(1)), "text": mm.group(2).strip(),
@@ -90,7 +119,8 @@ def main():
         if k not in uniq:
             uniq.add(k); es.append(e)
 
-    out = {"case_id": summary["case_id"], "parts": parts, "steps": steps, "edges": es,
+    out = {"case_id": summary["case_id"], "parts": parts, "steps": steps, "phases": phases, "edges": es,
+           "parallel_groups": [], "reviewed": False, "change_records": [],
            "structure_hints": {"parallel": parallel if 'parallel' in dir() else False,
                                "loop": loop if 'loop' in dir() else False,
                                "terminal": terminal if 'terminal' in dir() else False},

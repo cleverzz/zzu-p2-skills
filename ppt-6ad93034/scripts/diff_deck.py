@@ -1,0 +1,74 @@
+#!/usr/bin/env python3
+"""Create a slide/shape/notes diff between two PPTX versions."""
+import argparse
+import json
+import os
+import re
+import zipfile
+import xml.etree.ElementTree as ET
+from pptx_lib import A, P
+
+
+def slide_content(z, number):
+    root = ET.fromstring(z.read("ppt/slides/slide%d.xml" % number))
+    shapes = {}
+    for shape in root.findall(".//{%s}sp" % P):
+        props = shape.find("./{%s}nvSpPr/{%s}cNvPr" % (P, P))
+        if props is not None:
+            shapes[props.get("id")] = {"name": props.get("name"),
+                                       "text": "\n".join(t.text or "" for t in shape.findall(".//{%s}t" % A))}
+    notes = ""
+    note_part = "ppt/notesSlides/notesSlide%d.xml" % number
+    if note_part in z.namelist():
+        root = ET.fromstring(z.read(note_part))
+        notes = "\n".join(t.text or "" for t in root.findall(".//{%s}t" % A))
+    return shapes, notes
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("baseline")
+    ap.add_argument("edited")
+    ap.add_argument("--plan")
+    ap.add_argument("--out", required=True)
+    args = ap.parse_args()
+    with zipfile.ZipFile(args.baseline) as before, zipfile.ZipFile(args.edited) as after:
+        numbers = sorted({int(re.match(r"ppt/slides/slide(\d+)\.xml$", n).group(1)) for n in before.namelist()
+                          if re.match(r"ppt/slides/slide(\d+)\.xml$", n)} |
+                         {int(re.match(r"ppt/slides/slide(\d+)\.xml$", n).group(1)) for n in after.namelist()
+                          if re.match(r"ppt/slides/slide(\d+)\.xml$", n)})
+        changes = []
+        for number in numbers:
+            old_shapes, old_notes = slide_content(before, number)
+            new_shapes, new_notes = slide_content(after, number)
+            shape_changes = []
+            for shape_id in sorted(set(old_shapes) | set(new_shapes)):
+                old, new = old_shapes.get(shape_id), new_shapes.get(shape_id)
+                if old != new:
+                    shape_changes.append({"id": shape_id, "old": old, "new": new})
+            if shape_changes or old_notes != new_notes:
+                changes.append({"slide": number, "shapes": shape_changes,
+                                "notes": {"old": old_notes, "new": new_notes} if old_notes != new_notes else None})
+        template_parts = [n for n in before.namelist() if n.startswith(("ppt/slideMasters/", "ppt/slideLayouts/", "ppt/theme/"))]
+        unchanged = all(n in after.namelist() and before.read(n) == after.read(n) for n in template_parts)
+    expected = None
+    if args.plan:
+        with open(args.plan, encoding="utf-8") as f:
+            plan = json.load(f)
+        expected = sorted({int(op["slide"]) for op in plan.get("operations", [])})
+    actual = sorted({c["slide"] for c in changes})
+    unexpected = sorted(set(actual) - set(expected)) if expected is not None else []
+    missing = sorted(set(expected) - set(actual)) if expected is not None else []
+    report = {"baseline": os.path.basename(args.baseline), "edited": os.path.basename(args.edited),
+              "changed_slides": actual, "expected_slides": expected, "unexpected_slides": unexpected,
+              "expected_but_unchanged": missing, "template_parts_unchanged": unchanged,
+              "changes": changes, "status": "pass" if changes and not unexpected and not missing and unchanged else "fail"}
+    with open(args.out, "w", encoding="utf-8") as f:
+        json.dump(report, f, ensure_ascii=False, indent=2)
+    print("wrote %s; changed=%s unexpected=%s status=%s" % (args.out, actual, unexpected, report["status"]))
+    if report["status"] != "pass":
+        raise SystemExit(1)
+
+
+if __name__ == "__main__":
+    main()

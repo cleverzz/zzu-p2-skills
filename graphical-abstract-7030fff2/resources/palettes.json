@@ -1,0 +1,9 @@
+{
+  "categorical_10": ["#2166ac", "#b2182b", "#1b7837", "#762a83", "#d73027",
+                     "#4575b4", "#e08214", "#4dac26", "#9970ab", "#4393c3"],
+  "edge_semantics": {
+    "activation": "#2166ac", "inhibition": "#b2182b", "binding": "#762a83",
+    "sequence": "#555555", "containment": "#1b7837", "causality": "#555555"
+  },
+  "notes": "色盲友好（Okabe-Ito 变体）；分类数 >10 时必须先合并或改用形状/线型编码，禁止无区分度配色。"
+}

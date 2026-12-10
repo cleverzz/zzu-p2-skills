@@ -1,0 +1,37 @@
+{
+  "single_column_300dpi": {
+    "width_mm": 85, "dpi": 300, "min_font_pt": 7, "min_line_width_pt": 0.5,
+    "formats": ["tiff", "pdf", "png"], "color_space": "RGB", "embed_fonts": true,
+    "note": "单栏图；矢量优先 PDF/EPS，位图 TIFF LZW 300dpi"
+  },
+  "double_column_300dpi": {
+    "width_mm": 174, "dpi": 300, "min_font_pt": 7, "min_line_width_pt": 0.5,
+    "formats": ["tiff", "pdf", "png"], "color_space": "RGB", "embed_fonts": true,
+    "note": "双栏图"
+  },
+  "nature_single_89mm_300dpi": {
+    "width_mm": 89, "dpi": 300, "min_font_pt": 7, "min_line_width_pt": 0.5,
+    "formats": ["tiff", "pdf", "png"], "color_space": "RGB", "embed_fonts": true,
+    "note": "Nature 单栏 89mm；双栏使用 nature_double_183mm_300dpi"
+  },
+  "nature_double_183mm_300dpi": {
+    "width_mm": 183, "dpi": 300, "min_font_pt": 7, "min_line_width_pt": 0.5,
+    "formats": ["tiff", "pdf", "png"], "color_space": "RGB", "embed_fonts": true,
+    "note": "Nature 双栏 183mm"
+  },
+  "cell_single_85mm_300dpi": {
+    "width_mm": 85, "dpi": 300, "min_font_pt": 7, "min_line_width_pt": 0.5,
+    "formats": ["tiff", "pdf", "png"], "color_space": "RGB", "embed_fonts": true,
+    "note": "Cell Press 单栏 85mm"
+  },
+  "science_single_58mm_300dpi": {
+    "width_mm": 58, "dpi": 300, "min_font_pt": 7, "min_line_width_pt": 0.5,
+    "formats": ["tiff", "pdf", "png"], "color_space": "RGB", "embed_fonts": true,
+    "note": "Science 单栏 58mm"
+  },
+  "slides_16x9": {
+    "width_mm": 254, "dpi": 150, "min_font_pt": 12, "min_line_width_pt": 0.75,
+    "formats": ["png", "pdf"], "color_space": "RGB", "embed_fonts": true,
+    "note": "答辩/汇报幻灯片"
+  }
+}

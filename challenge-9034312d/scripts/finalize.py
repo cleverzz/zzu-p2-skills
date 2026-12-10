@@ -1,72 +1,116 @@
 #!/usr/bin/env python3
-"""Finalize deliverables under /app/output: provenance + result.json.
+"""Assemble honest, self-contained deliverables and populate output_contract."""
+import argparse
+import datetime
+import json
+import os
 
-result.json is filled from case_summary.json output_contract when available;
-every contract field is either populated honestly or set to null with a reason
-recorded in `uncertainty`. Never fabricates missing values.
-"""
-import argparse, json, os, sys, datetime
 
-def load(p, default=None):
+def load(path, default=None):
     try:
-        with open(p, encoding="utf-8") as f:
+        with open(path, encoding="utf-8") as f:
             return json.load(f)
-    except Exception:
+    except (OSError, ValueError):
         return default
+
 
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("workdir")
     ap.add_argument("outdir")
-    a = ap.parse_args()
-    os.makedirs(a.outdir, exist_ok=True)
+    args = ap.parse_args()
+    os.makedirs(args.outdir, exist_ok=True)
+    summary = load(os.path.join(args.workdir, "case_summary.json"), {})
+    er = load(os.path.join(args.workdir, "rig_structure.json"), {})
+    export = load(os.path.join(args.outdir, "rig.export_report.json"), {})
+    layout = load(os.path.join(args.outdir, "rig_layout.json"), {})
+    validation = load(os.path.join(args.outdir, "validation.json"), {})
+    edit = load(os.path.join(args.outdir, "source_edit_report.json"), {})
+    edit_mode = bool(edit)
 
-    summary = load(os.path.join(a.workdir, "case_summary.json"), {}) or {}
-    er = load(os.path.join(a.workdir, "entities_relations.json"), {}) or {}
-    exp = load(os.path.join(a.outdir, "diagram.export_report.json"), {}) or {}
+    if not edit_mode or er:
+        with open(os.path.join(args.outdir, "rig_structure.json"), "w", encoding="utf-8") as f:
+            json.dump(er, f, ensure_ascii=False, indent=2)
+    exports = [os.path.basename(e["path"]) for e in export.get("exports", []) if e.get("status") == "ok"]
+    if os.path.exists(os.path.join(args.outdir, "rig.svg")) and "rig.svg" not in exports:
+        exports.insert(0, "rig.svg")
+    warnings = [c for c in validation.get("checks", []) if c.get("status") in ("warn", "fail")]
+    fails = validation.get("n_fail", 0)
+    status = "partial" if fails else ("complete_with_warnings" if warnings else "complete")
 
-    # provenance: element -> source mapping from src comments already in SVG/JSON
+    source_files = []
+    for material in summary.get("materials", []):
+        item = {"name": material.get("name"), "sha256": material.get("sha256"),
+                "bytes": material.get("bytes"), "kind": material.get("kind")}
+        source_files.append(item)
     provenance = {
         "case_id": summary.get("case_id", "unknown"),
+        "source_version": summary.get("source_version", "unspecified"),
         "generated_at": datetime.datetime.utcnow().isoformat() + "Z",
-        "entities": [{"id": e["id"], "text": e["text"], "source": e.get("source"), "confidence": e.get("confidence")}
-                     for e in er.get("entities", [])],
-        "relations": [{"type": r["type"], "evidence": r.get("evidence"), "source": r.get("source")}
-                      for r in er.get("relations", [])],
-        "exports": exp.get("exports", []),
+        "source_files": source_files,
+        "reviewed": bool(er.get("reviewed")),
+        "parts": er.get("parts", []),
+        "steps": er.get("steps", []),
+        "phases": er.get("phases", []),
+        "relations": er.get("edges", []),
+        "parallel_groups": er.get("parallel_groups", []),
+        "layout": None if edit_mode else "rig_layout.json",
+        "source_edit": edit or None,
+        "exports": export.get("exports", []),
+        "reproduction": "Run the relevant generation or source-edit commands in SKILL.md against the same input files; no scientific values are embedded in the renderer.",
     }
-    with open(os.path.join(a.outdir, "provenance.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(args.outdir, "provenance.json"), "w", encoding="utf-8") as f:
         json.dump(provenance, f, ensure_ascii=False, indent=2)
 
-    warnings = exp.get("warnings", [])
-    contract = summary.get("output_contract")
+    deliverables = {
+        "editable_source": "rig.svg" if os.path.exists(os.path.join(args.outdir, "rig.svg")) else None,
+        "exports": exports,
+        "rig_structure": "source_edit_plan.json" if edit_mode else "rig_structure.json",
+        "mapping": "source_edit_report.json" if edit_mode else "rig_structure.json",
+        "provenance": "provenance.json",
+        "layout": None if edit_mode else "rig_layout.json",
+        "validation": "validation.json",
+        "export_report": "rig.export_report.json",
+    }
+    if edit_mode:
+        deliverables.update({"source_original": "source_original.svg",
+                             "edit_plan": "source_edit_plan.json",
+                             "mapping": "source_edit_report.json",
+                             "source_edit_report": "source_edit_report.json"})
     result = {
         "case_id": summary.get("case_id", "unknown"),
-        "status": "complete" if not warnings else "complete_with_warnings",
-        "deliverables": {
-            "editable_source": "diagram.svg" if os.path.exists(os.path.join(a.outdir, "diagram.svg")) else None,
-            "exports": [e["path"] for e in exp.get("exports", []) if e.get("status") == "ok"],
-            "entities_relations": "entities_relations.json",
-            "provenance": "provenance.json",
-            "export_report": "diagram.export_report.json",
-        },
-        "sources": [m.get("name") for m in summary.get("materials", [])],
-        "uncertainty": warnings + ([] if er.get("entities") else ["no entities extracted; diagram may be empty"]),
-        "change_records": [],
+        "status": status,
+        "main_result": deliverables["editable_source"],
+        "deliverables": deliverables,
+        "sources": ["case.json", "task.md"] + [m.get("name") for m in summary.get("materials", [])],
+        "source_version": summary.get("source_version", "unspecified"),
+        "uncertainty": warnings,
+        "change_records": (edit.get("operations", []) if edit_mode else (er.get("change_records") or []) + [
+            {"step": "render", "nodes": layout.get("n_nodes", 0), "edges": layout.get("n_edges", 0),
+             "parallel_groups": layout.get("parallel_groups", [])}
+        ]) + [{"step": "export", "successful_formats": exports}],
         "assumptions": [],
     }
-    # If the case declares an output contract with explicit fields, mirror them.
-    if isinstance(contract, dict):
-        for k, v in contract.items():
-            result.setdefault(k, v if not isinstance(v, (dict, list)) else v)
-    elif isinstance(contract, list):
-        for k in contract:
-            result.setdefault(k, None)
-        result.setdefault("contract_note", "contract fields not derivable from extraction; left null, see deliverables")
-
-    with open(os.path.join(a.outdir, "result.json"), "w", encoding="utf-8") as f:
+    values = dict(deliverables)
+    values.update({"case_id": result["case_id"], "status": status, "main_result": result["main_result"],
+                   "sources": result["sources"], "uncertainty": result["uncertainty"],
+                   "change_records": result["change_records"]})
+    contract = summary.get("output_contract")
+    fields = list(contract) if isinstance(contract, list) else list(contract.keys()) if isinstance(contract, dict) else []
+    missing_contract = []
+    for field in fields:
+        if field in values:
+            result[field] = values[field]
+        elif field not in result:
+            result[field] = None
+            missing_contract.append(field)
+    if missing_contract:
+        result["uncertainty"].append({"check": "output_contract", "status": "warn",
+                                      "unmapped_fields": missing_contract})
+    with open(os.path.join(args.outdir, "result.json"), "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
-    print(f"wrote result.json status={result['status']}")
+    print("wrote result.json status=%s" % status)
+
 
 if __name__ == "__main__":
     main()
