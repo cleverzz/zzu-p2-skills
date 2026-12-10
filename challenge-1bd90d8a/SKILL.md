@@ -11,6 +11,12 @@ description: 从真实 CSV/TSV/JSON/XLSX 生成或编辑科研柱状图（含堆
 
 已有 SVG 应在副本上保留可编辑元素并记录修改；位图无法恢复原始矢量层时明确说明。改数据或样式后必须重跑渲染和校验，不能仅改图面文字。
 
+## 900 秒内的交付优先级
+
+- 只分析任务指定数据表和面板，先走通一轮“实际图稿 → PNG/PDF → validation → finalize”，确保 `/app/output/result.json` 尽早存在；不要为无关数据列或额外图型反复试探。
+- 首次完整交付后，针对 `fail`、源值审计和 PNG 目检问题做一轮集中修复；只重跑受影响的后续步骤，不重复生成已经一致的快照和图稿。
+- 缺列、重复语义不明或导出工具不可用时，保留真实 spec/已有产物并运行 `finalize.py`，以 `partial` 和具体限制收尾；不得因追求零 warn 而耗尽预算或伪造完成状态。
+
 ## 先选择重建或源保留编辑
 
 若 `/input` 含既有 SVG 且任务只是修改标签、颜色、字体或样式，使用下方“源保留编辑”分支，不运行 `build_chart.py` 重画。若数据值、图元位置或系列映射改变，必须走正常数据流水线；不要用文本替换伪造数据更新。所有情况先运行 `parse_case.py`。
@@ -33,14 +39,14 @@ python3 "$SKILL_DIR/scripts/infer_spec.py" /app/work --styles "$SKILL_DIR/resour
 通用字段：
 
 - `data_file`：相对 `/input` 的真实路径；`sheet_name` 可选。
-- `chart_type`：`bar` / `line` / `scatter` / `box` / `heatmap` / `pie`。`bar` 可加 `stacked=true`（堆积柱，需任务明确支持；正负值混合会警告）；`pie` 用 `x` 作扇区类别、`y` 作源数值，扇区角度与源值成比例，百分比由显示值推导，扇区可在 `mapping.json` 回溯到源行。
+- `chart_type`：`bar` / `line` / `scatter` / `box` / `heatmap` / `pie`。`bar` 可加 `stacked=true`（堆积柱，需任务明确支持；正负段分别从正/负基线累计并警告）；`pie` 用 `x` 作扇区类别、`y` 作源数值，扇区角度与源值成比例，百分比由显示值推导，空值扇区省略而非补零，扇区可在 `mapping.json` 回溯到源行。
 - `x`,`y`,`series`：长表字段；`series_columns`：宽表数值系列；`facet`：最多 6 个面板的分类字段（同图型）。
 - `panels`：异质多面板（2–6 个），每项可覆盖 `chart_type/x/y/series/series_columns/error_column/x_label/y_label/panel_title` 等，例如 A 面板柱图、B 面板折线。每面板必须有明确的轴标签；面板字母 A/B 自动标注，`mapping.json` 的 `panel` 字段记录所属面板。与 `facet` 互斥，需 Agent 逐项复核。
 - `x_label`,`y_label`,`title`：按任务补全科学名称和单位，不能擅自换算量级。
-- `aggregation`：默认 `none`。同一柱有多个源行时必须由任务明确支持才可设 `mean`；禁止静默取第一行。设 `show_n=true` 可标注每柱样本量。
+- `aggregation`：默认 `none`。同一柱有多个源行时必须由任务明确支持才可设 `mean`；禁止静默取第一行。源列名叫 `mean` 不等于任务要求再次聚合。设 `show_n=true` 可标注每柱样本量。
 - `error_column`：长表预计算误差；宽表用 `error_columns={系列列:误差列}`。散点另支持 `x_error_column`,`y_error_column`。
 - `error_type`：`SD` / `SEM` / `95% CI`；若由原始重复值计算，只有 `aggregation=mean` 且任务明确需要时才计算。含义不常见时用 `error_description` 写清，不把未知误差猜成 SD。
-- `significance_column`：源表中已含显著性标记（ns/\*/\*\*/\*\*\*/\*\*\*\*）的列。只逐字渲染源数据标记并在 `mapping.json` 记录 `{column,rows,value}`；**不计算任何统计检验、不自动生成星号**。源表无此列时不设该字段。
+- 柱状图的 `significance_column`：源表中已含显著性标记（ns/\*/\*\*/\*\*\*/\*\*\*\*）的列。只逐字渲染源数据标记并在 `mapping.json` 记录 `{column,rows,value}`；同一柱的源标记冲突时不绘制。**不计算任何统计检验、不自动生成星号**。源表无此列时不设该字段。
 - `style_preset`：`single_column_300dpi` / `double_column_300dpi` / `slides_16x9`；任务点名期刊时用对应模板 `nature_single_89mm_300dpi`（89mm/7pt/0.5pt）、`nature_double_183mm_300dpi`（183mm）、`cell_single_85mm_300dpi`（85mm）、`science_single_58mm_300dpi`（58mm）；`formats` 默认 `['svg','png','pdf']`，可加 `tiff`。
 - 柱状图默认标注实际值（可用 `show_values=false` 关闭）；`show_n=true` 加样本量。整数时间轴用 `x_integer=true` 避免无意义的小数刻度。
 - 图例放在数据区上方，不压住点/柱。多面板标题为图例预留空间，仍须打开预览检查。

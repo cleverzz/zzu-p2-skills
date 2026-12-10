@@ -143,6 +143,14 @@ def main():
                os.path.getsize(exports.get(fmt, {}).get("path", "")) == 0]
     checks.append({"check": "required_exports", "status": "pass" if not missing else "fail",
                    "missing_or_failed": missing})
+    pdf_export = exports.get("pdf", {})
+    if pdf_export.get("status") == "ok":
+        width_match = pdf_export.get("preset_width_match")
+        checks.append({"check": "pdf_physical_size",
+                       "status": "pass" if width_match is True else ("fail" if width_match is False else "warn"),
+                       "physical_width_mm": pdf_export.get("physical_width_mm"),
+                       "page_size_pt": pdf_export.get("page_size_pt"),
+                       "preset_width_match": width_match})
     if exports.get("png", {}).get("status") == "ok":
         checks.append({"check": "png_geometry", "status": "pass",
                        "pixel_size": exports["png"].get("pixel_size"),

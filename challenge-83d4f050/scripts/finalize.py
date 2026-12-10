@@ -95,7 +95,7 @@ def main():
         "change_records": (edit.get("operations", []) if edit_mode else (er.get("change_records") or []) + [
             {"step": "render", "nodes": len(layout.get("nodes", [])), "edges": len(layout.get("edges", []))}
         ]) + [{"step": "export", "successful_formats": exports}],
-        "assumptions": [] if er.get("reviewed") else
+        "assumptions": [] if edit_mode or er.get("reviewed") else
             ["entities/relations are extraction candidates; agent scientific review (reviewed=true) is required before treating the figure as evidence"],
     }
     values = dict(deliverables)

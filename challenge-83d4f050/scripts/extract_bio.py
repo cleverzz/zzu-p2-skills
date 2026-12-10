@@ -7,7 +7,7 @@ import re
 import subprocess
 
 UNIT = re.compile(r"(\d+(?:\.\d+)?\s?(?:mg|ug|µg|ng|mM|uM|µM|nM|mL|µL|uL|h|hr|min|°C|kDa|bp))", re.I)
-GENE_CONTEXT = re.compile(r"\b([A-Z][A-Za-z0-9]{1,15}(?:-[A-Za-z0-9]+)?)\b(?=\s+(?:gene|protein|蛋白|基因))", re.I)
+GENE_CONTEXT = re.compile(r"\b([A-Z][A-Za-z0-9]{1,15}(?:-[A-Za-z0-9]+)?)\b(?=\s+(?:gene|protein|蛋白|基因))")
 ALLCAPS = re.compile(r"\b([A-Z][A-Z0-9]{1,15})\b")
 TOKEN = r"((?:[A-Za-z][A-Za-z0-9_+\-]*(?:\s+[A-Za-z][A-Za-z0-9_+\-]*){0,3}|[\u4e00-\u9fffA-Za-z0-9_+\-]{1,48}(?:\s+[A-Za-z][A-Za-z0-9_+\-]*)?))"
 LEADING = re.compile(r"^(?:(?:因此|所以|然后|随后|之后|并且|同时|入核后|出核后|被激活后|活化后)\s*|(?:the|a|an|this|that|these|those|thus|therefore|then|and|also)\b\s*)", re.I)
@@ -173,6 +173,9 @@ def main():
         return item
 
     def add_relation(source_value, target_value, rtype, match, doc, selected):
+        source_value, target_value = clean_endpoint(source_value), clean_endpoint(target_value)
+        if len(source_value) < 2 or len(target_value) < 2 or norm(source_value) == norm(target_value):
+            return
         src = {"file": doc["name"], "span": [match.start(), match.end()]}
         window = doc["text"][max(0, match.start() - 40):match.end() + 40]
         source_entity = add_entity(source_value, "bio_entity", src, 0.6, selected, window)
@@ -251,11 +254,15 @@ def main():
         destination_words = [("核|nucle", "nucleus"), ("线粒体|mitochondri", "mitochondria"),
                              ("高尔基|golgi", "golgi"), ("内质网|ER\\b|endoplasmic", "er"),
                              ("溶酶体|lysosom", "lysosome"), ("胞质|cytoplas|cytosol", "cytoplasm")]
+        transport_spans = []
         for pattern in transport:
             expression = TOKEN + r"\s*(?:(?:被激活后|活化后)\s*)?(?:" + pattern + r")"
             for match in re.finditer(expression, text, re.I):
                 if NEGATION.search(match.group(0)):
                     continue
+                if any(match.start() < end and match.end() > start for start, end in transport_spans):
+                    continue
+                transport_spans.append(match.span())
                 compartment = "cytoplasm"
                 for words, name in destination_words:
                     if re.search(words, match.group(0), re.I):

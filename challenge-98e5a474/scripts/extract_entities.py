@@ -25,7 +25,7 @@ V_TRANS = r"(?:转运到|转运至|转位到|转位至|导入|translocat\w*\s+(?
 V_DEG = r"(?:降解|degrad\w*)"
 TOKEN_ZH = r"([\u4e00-\u9fffA-Za-z0-9_+\-]{1,48})"
 TOKEN_EN = r"([A-Za-z][A-Za-z0-9_+\-]*(?:\s+[A-Za-z][A-Za-z0-9_+\-]*){0,3})"
-TOKEN_ANY = r"((?:[A-Za-z][A-Za-z0-9_+\-]*(?:\s+[A-Za-z0-9_+\-]+){0,3}|[\u4e00-\u9fffA-Za-z0-9_+\-]{1,48}))"
+TOKEN_ANY = r"((?:[A-Za-z][A-Za-z0-9_+\-]*(?:\s+[A-Za-z][A-Za-z0-9_+\-]*){0,3}|[\u4e00-\u9fffA-Za-z0-9_+\-]{1,48}(?:\s+[A-Za-z][A-Za-z0-9_+\-]*)?))"
 FOLD_CHANGE = re.compile(
     r"([A-Za-z][\w.-]{1,30})(?:\s+(?:expression|protein|mRNA|levels?|表达|蛋白))?\s*"
     r"(?:上调|增加|升高|下调|降低|upregulated?|increased?|downregulated?|decreased?)\s*"
@@ -198,7 +198,7 @@ def main():
                                         re.match(r"by\b", right, re.I)):
                         continue
                     source, target = (right, left) if passive else (left, right)
-                    if not source or not target or norm(source) == norm(target):
+                    if len(source) < 2 or len(target) < 2 or norm(source) == norm(target):
                         continue
                     key = (norm(source), norm(target), rtype, match.group(0))
                     if key in relation_seen:

@@ -70,6 +70,19 @@ def wrap_label(text, max_width=24, max_lines=None):
         width += tw
     if current.strip():
         lines.append(current.strip())
+    split_lines = []
+    for line in lines:
+        current, width = "", 0
+        for char in line:
+            char_width = display_width(char)
+            if current and width + char_width > max_width:
+                split_lines.append(current)
+                current, width = "", 0
+            current += char
+            width += char_width
+        if current:
+            split_lines.append(current)
+    lines = split_lines
     if max_lines is not None and len(lines) > max_lines:
         lines = lines[:max_lines]
         lines[-1] = lines[-1][:-1] + "…"
@@ -158,6 +171,42 @@ def polyline_midpoint(points):
             return a[0] + (b[0] - a[0]) * ratio, a[1] + (b[1] - a[1]) * ratio
         halfway -= length
     return points[len(points) // 2]
+
+
+def outside_route(edge, node_bounds, geometry, x1, y1, x2, y2):
+    source_box, target_box = node_bounds[edge["from"]], node_bounds[edge["to"]]
+    min_top = min(b["y"] for b in node_bounds.values())
+    max_bottom = max(b["y"] + b["height"] for b in node_bounds.values())
+    min_left = min(b["x"] for b in node_bounds.values())
+    max_right = max(b["x"] + b["width"] for b in node_bounds.values())
+    candidates = []
+    for side in ("bottom", "top", "right", "left"):
+        if side in ("bottom", "top"):
+            sy = source_box["y"] + source_box["height"] + 3 if side == "bottom" else source_box["y"] - 3
+            ey = target_box["y"] + target_box["height"] + 3 if side == "bottom" else target_box["y"] - 3
+            start, end = (x1, sy), (x2, ey)
+            channel = max_bottom + 32 if side == "bottom" else max(48, min_top - 32)
+            points = [start, (x1, channel), (x2, channel), end]
+        else:
+            sx = source_box["x"] + source_box["width"] + 3 if side == "right" else source_box["x"] - 3
+            ex = target_box["x"] + target_box["width"] + 3 if side == "right" else target_box["x"] - 3
+            start, end = (sx, y1), (ex, y2)
+            channel = max_right + 32 if side == "right" else max(20, min_left - 32)
+            points = [start, (channel, y1), (channel, y2), end]
+        node_hits = sum(segment_hits_rect(a, b, box)
+                        for eid, box in node_bounds.items()
+                        if eid not in (edge["from"], edge["to"])
+                        for a, b in zip(points, points[1:]))
+        cross_hits = sum(segment_cross(a1, a2, b1, b2)
+                         for old in geometry
+                         for a1, a2 in zip(points, points[1:])
+                         for b1, b2 in zip(old["samples"], old["samples"][1:]))
+        length = sum(math.hypot(b[0] - a[0], b[1] - a[1])
+                     for a, b in zip(points, points[1:]))
+        candidates.append((node_hits, cross_hits, length, side, points))
+    candidates.sort(key=lambda item: (item[0], item[1], item[2]))
+    _node_hits, _cross_hits, _length, side, points = candidates[0]
+    return side, points
 
 
 def segment_cross(a, b, c, d):
@@ -264,7 +313,10 @@ def main():
     encoded, encoding_legend = encoded_colors(er)
     explicit_compartments = {e.get("compartment") for e in entities.values() if e.get("compartment")}
     compartment_columns = []
-    if explicit_compartments:
+    compartment_bands = []
+    has_compartmentalized_entities = any(
+        e.get("compartment") and e.get("kind_detail") != "compartment" for e in entities.values())
+    if has_compartmentalized_entities:
         present = set(explicit_compartments)
         if any(not e.get("compartment") for e in entities.values()):
             present.add("unspecified")
@@ -343,10 +395,15 @@ def main():
     required_width = max([360] + [120 + display_width(label) * 8.8 for label in legend_labels])
     if has_inferred:
         required_width = max(required_width, 48 + display_width("inferred / predicted (dotted)") * 8.8)
+    if has_cross:
+        required_width = max(required_width, 48 + display_width(
+            "cross-compartment links: direct when clear, outside when needed") * 8.8)
     if encoding_legend and encoding_legend["min"] == encoding_legend["max"]:
         single_label = "%s: single value %g (no gradient)" % (
             encoding_legend["label"], encoding_legend["min"])
         required_width = max(required_width, 48 + display_width(single_label) * 8.8)
+    elif encoding_legend:
+        required_width = max(required_width, 48 + display_width(encoding_legend["label"]) * 8.8)
     legend_width = int(math.ceil(required_width / 10.0) * 10)
     if legend_width + 40 > canvas_width:
         shift = (legend_width + 40 - canvas_width) / 2.0
@@ -440,7 +497,6 @@ def main():
                 parallel_offsets[id(edge)] = (lane - (len(group) - 1) / 2.0) * 52
 
     geometry = []
-    cross_count = 0
     svg.append('<g id="edges">')
     for index, edge in enumerate(edges):
         relation = edge["relation"]
@@ -455,38 +511,7 @@ def main():
         svg.append(comment)
         badge_point = None
         if edge["feedback"]:
-            source_box, target_box = node_bounds[edge["from"]], node_bounds[edge["to"]]
-            min_top = min(b["y"] for b in node_bounds.values())
-            max_bottom = max(b["y"] + b["height"] for b in node_bounds.values())
-            min_left = min(b["x"] for b in node_bounds.values())
-            max_right = max(b["x"] + b["width"] for b in node_bounds.values())
-            candidates = []
-            for side in ("bottom", "top", "right", "left"):
-                if side in ("bottom", "top"):
-                    sy = source_box["y"] + source_box["height"] + 3 if side == "bottom" else source_box["y"] - 3
-                    ey = target_box["y"] + target_box["height"] + 3 if side == "bottom" else target_box["y"] - 3
-                    start, end = (x1, sy), (x2, ey)
-                    channel = max_bottom + 32 if side == "bottom" else max(48, min_top - 32)
-                    points = [start, (x1, channel), (x2, channel), end]
-                else:
-                    sx = source_box["x"] + source_box["width"] + 3 if side == "right" else source_box["x"] - 3
-                    ex = target_box["x"] + target_box["width"] + 3 if side == "right" else target_box["x"] - 3
-                    start, end = (sx, y1), (ex, y2)
-                    channel = max_right + 32 if side == "right" else max(20, min_left - 32)
-                    points = [start, (channel, y1), (channel, y2), end]
-                node_hits = sum(segment_hits_rect(a, b, box)
-                                for eid, box in node_bounds.items()
-                                if eid not in (edge["from"], edge["to"])
-                                for a, b in zip(points, points[1:]))
-                cross_hits = sum(segment_cross(a1, a2, b1, b2)
-                                 for old in geometry
-                                 for a1, a2 in zip(points, points[1:])
-                                 for b1, b2 in zip(old["samples"], old["samples"][1:]))
-                length = sum(math.hypot(b[0] - a[0], b[1] - a[1])
-                             for a, b in zip(points, points[1:]))
-                candidates.append((node_hits, cross_hits, length, side, points))
-            candidates.sort(key=lambda item: (item[0], item[1], item[2]))
-            node_hits, cross_hits, length, side, points = candidates[0]
+            side, points = outside_route(edge, node_bounds, geometry, x1, y1, x2, y2)
             start, end = points[0], points[-1]
             path = "M " + " L ".join("%.1f %.1f" % point for point in points)
             svg.append('<g id="relation-%d" class="relation feedback"><path d="%s" fill="none" stroke="%s" stroke-width="1.8"%s marker-end="url(#%s)"><title>%s</title></path></g>' %
@@ -512,20 +537,25 @@ def main():
             badge_point = cubic_point(start, control1, control2, end)
             geometry.append({"index": index, "parallel": True, "path": path, "samples": samples})
         elif column_of and column_of.get(edge["from"]) != column_of.get(edge["to"]):
-            # cross-compartment edges arc above the columns so they never
-            # cut through unrelated nodes sitting between the two compartments;
-            # consecutive arcs are staggered to keep the channel readable
             start, end = boundary((x1, y1), (x2, y2), boxes[edge["from"]], boxes[edge["to"]])
-            top = 56.0 + 12.0 * (cross_count % 3)
-            cross_count += 1
-            control1, control2 = (start[0], top), (end[0], top)
-            path = "M %.1f %.1f C %.1f %.1f, %.1f %.1f, %.1f %.1f" % (
-                start[0], start[1], control1[0], control1[1], control2[0], control2[1], end[0], end[1])
-            svg.append('<g id="relation-%d" class="relation cross-compartment"><path d="%s" fill="none" stroke="%s" stroke-width="1.8"%s marker-end="url(#%s)"><title>%s</title></path></g>' %
-                       (index, path, style["color"], dash, marker_id(relation.get("type", "other")), esc(relation.get("evidence", ""))))
-            samples = cubic_samples(start, control1, control2, end)
-            badge_point = cubic_point(start, control1, control2, end)
-            geometry.append({"index": index, "cross_compartment": True, "path": path, "samples": samples})
+            direct_hits = any(segment_hits_rect(start, end, box)
+                              for eid, box in node_bounds.items()
+                              if eid not in (edge["from"], edge["to"]))
+            if not direct_hits:
+                svg.append('<g id="relation-%d" class="relation cross-compartment"><line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="1.8"%s marker-end="url(#%s)"><title>%s</title></line></g>' %
+                           (index, start[0], start[1], end[0], end[1], style["color"], dash,
+                            marker_id(relation.get("type", "other")), esc(relation.get("evidence", ""))))
+                geometry.append({"index": index, "cross_compartment": True, "start": start, "end": end,
+                                 "samples": [start, end]})
+            else:
+                side, points = outside_route(edge, node_bounds, geometry, x1, y1, x2, y2)
+                start, end = points[0], points[-1]
+                path = "M " + " L ".join("%.1f %.1f" % point for point in points)
+                svg.append('<g id="relation-%d" class="relation cross-compartment"><path d="%s" fill="none" stroke="%s" stroke-width="1.8"%s marker-end="url(#%s)"><title>%s</title></path></g>' %
+                           (index, path, style["color"], dash, marker_id(relation.get("type", "other")), esc(relation.get("evidence", ""))))
+                badge_point = polyline_midpoint(points)
+                geometry.append({"index": index, "cross_compartment": True, "route_side": side,
+                                 "path": path, "samples": points})
         elif rank[edge["from"]] == rank[edge["to"]]:
             start, end = boundary((x1, y1), (x2, y2), boxes[edge["from"]], boxes[edge["to"]])
             top = min(node_bounds[edge["from"]]["y"], node_bounds[edge["to"]]["y"]) - 30
@@ -558,7 +588,7 @@ def main():
         if style.get("badge"):
             mx, my = badge_point or ((start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0)
             geometry[-1]["badge"] = {"center": [mx, my], "label": style["badge"]}
-            svg.append('<g class="modification"><circle cx="%.1f" cy="%.1f" r="12" fill="white" stroke="%s"/><text x="%.1f" y="%.1f" text-anchor="middle" font-size="16" fill="%s">%s</text></g>' %
+            svg.append('<g class="modification"><circle cx="%.1f" cy="%.1f" r="12" fill="white" stroke="%s"/><text x="%.1f" y="%.1f" text-anchor="middle" font-size="17" fill="%s">%s</text></g>' %
                        (mx, my, style["color"], mx, my + 5, style["color"], esc(style["badge"])))
     svg.append('</g>')
 
@@ -634,7 +664,7 @@ def main():
                        (yy))
         if has_cross:
             yy = 24 + len(used) * 24 + (22 if has_feedback else 0) + (22 if has_inferred else 0)
-            svg.append('<text x="24" y="%d" font-size="17" fill="#666666">cross-compartment edges routed above</text>' % yy)
+            svg.append('<text x="24" y="%d" font-size="17" fill="#666666">cross-compartment links: direct when clear, outside when needed</text>' % yy)
         if encoding_legend:
             yy = 24 + len(used) * 24 + (22 if has_feedback else 0) + (22 if has_inferred else 0) + (22 if has_cross else 0)
             if encoding_legend["min"] == encoding_legend["max"]:

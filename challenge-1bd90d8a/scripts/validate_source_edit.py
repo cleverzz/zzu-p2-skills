@@ -52,9 +52,20 @@ def main():
         editable = False
     checks.append({"check": "editable_text", "status": "pass" if editable else "fail"})
     exports = {e.get("format"): e for e in export.get("exports", [])}
-    missing = [fmt for fmt in ("png", "pdf") if exports.get(fmt, {}).get("status") != "ok"]
+    missing = [fmt for fmt in ("png", "pdf")
+               if exports.get(fmt, {}).get("status") != "ok" or
+               not os.path.isfile(exports.get(fmt, {}).get("path", "")) or
+               os.path.getsize(exports.get(fmt, {}).get("path", "")) == 0]
     checks.append({"check": "required_exports", "status": "pass" if not missing else "fail",
                    "missing_or_failed": missing})
+    pdf_export = exports.get("pdf", {})
+    if pdf_export.get("status") == "ok":
+        width_match = pdf_export.get("preset_width_match")
+        checks.append({"check": "pdf_physical_size",
+                       "status": "pass" if width_match is True else ("fail" if width_match is False else "warn"),
+                       "physical_width_mm": pdf_export.get("physical_width_mm"),
+                       "page_size_pt": pdf_export.get("page_size_pt"),
+                       "preset_width_match": width_match})
     checks.append({"check": "journal_parameters", "status": "warn" if export.get("warnings") else "pass",
                    "warnings": export.get("warnings", [])})
     checks.append({"check": "numeric_geometry", "status": "pass",

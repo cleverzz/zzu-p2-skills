@@ -68,7 +68,7 @@ day,control,drug,score
 输入 `/input/mix.csv`（`cell_type,fraction` 与 `site,bacteria,archaea` 两张表）：
 
 - 饼图：`chart_type=pie`，`x` 为扇区类别、`y` 为源数值；扇区角度与源值成比例，百分比由显示值推导，每个扇区在 `mapping.json` 有 `fraction` 与源行。
-- 堆积柱：任务明确"堆积/stacked"时 `stacked=true`；宽表自动转 `series_columns`，长表需 `series` 作堆积维度；正负值混合只警告不擅自改图。
+- 堆积柱：任务明确"堆积/stacked"时 `stacked=true`；宽表自动转 `series_columns`，长表需 `series` 作堆积维度；正负段分别从正/负基线累计并保留警告，不把不同符号混在同一累加基线上。
 
 示意输出：饼图无边距轴标签；堆积柱每段标注真实值，图例在数据区上方；两者 `n_fail=0`。
 

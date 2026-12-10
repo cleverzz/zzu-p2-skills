@@ -56,6 +56,8 @@ def main():
                        "evidence": r.get("evidence"), "source": r.get("source"),
                        "selected": r.get("selected")} for r in er.get("relations", [])],
         "layout": None if edit_mode else "diagram_layout.json",
+        "data_values": er.get("data_values", []),
+        "data_encoding": er.get("data_encoding"),
         "source_edit": edit or None,
         "exports": export.get("exports", []),
         "reproduction": "Run the relevant generation or source-edit commands in SKILL.md against the same input files; no scientific values are embedded in the renderer.",
@@ -67,6 +69,7 @@ def main():
         "editable_source": "diagram.svg" if os.path.exists(os.path.join(args.outdir, "diagram.svg")) else None,
         "exports": exports,
         "entities_relations": "source_edit_plan.json" if edit_mode else "entities_relations.json",
+        "mapping": "source_edit_report.json" if edit_mode else "entities_relations.json",
         "provenance": "provenance.json",
         "layout": None if edit_mode else "diagram_layout.json",
         "validation": "validation.json",
@@ -88,7 +91,7 @@ def main():
         "change_records": (edit.get("operations", []) if edit_mode else (er.get("change_records") or []) + [
             {"step": "render", "nodes": len(layout.get("nodes", [])), "edges": len(layout.get("edges", []))}
         ]) + [{"step": "export", "successful_formats": exports}],
-        "assumptions": [] if er.get("reviewed") else
+        "assumptions": [] if edit_mode or er.get("reviewed") else
             ["entities/relations are extraction candidates; agent scientific review (reviewed=true) is required before treating the figure as evidence"],
     }
     values = dict(deliverables)

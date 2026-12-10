@@ -22,6 +22,19 @@ def load(path):
         return {}
 
 
+def pdf_page_size(path):
+    try:
+        with open(path, "rb") as f:
+            data = f.read()
+    except OSError:
+        return None
+    match = re.search(rb"/MediaBox\s*\[\s*([+-]?[\d.]+)\s+([+-]?[\d.]+)\s+([+-]?[\d.]+)\s+([+-]?[\d.]+)\s*\]", data)
+    if not match:
+        return None
+    x1, y1, x2, y2 = [float(match.group(i)) for i in range(1, 5)]
+    return [abs(x2 - x1), abs(y2 - y1)]
+
+
 def numeric(value):
     try:
         if pd.isna(value):
@@ -189,8 +202,15 @@ def main():
                    "visible_elements": len(visible),
                    "note": "All-null or empty inputs must not produce a nominally complete blank chart."})
 
+    panel_targets = []
+    for panel_override in spec.get("panels") or []:
+        merged = dict(spec)
+        merged.update({k: v for k, v in panel_override.items() if k != "panels"})
+        panel_targets.append(merged)
+    if not panel_targets:
+        panel_targets = [spec]
     expected_series = []
-    series_targets = spec.get("panels") or [spec]
+    series_targets = panel_targets
     for p in series_targets:
         if p.get("series_columns"):
             expected_series.extend(str(v) for v in p["series_columns"])
@@ -205,7 +225,7 @@ def main():
                    "series_in_data": expected_series, "series_in_mapping": actual_series,
                    "missing_in_mapping": missing_series, "missing_in_svg": svg_missing})
 
-    label_targets = [("panel %s" % chr(65 + i), p) for i, p in enumerate(spec["panels"])] \
+    label_targets = [("panel %s" % chr(65 + i), p) for i, p in enumerate(panel_targets)] \
         if spec.get("panels") else [("chart", spec)]
     label_notes, unit_fail, unit_unknown = [], False, False
     for target_name, p in label_targets:
@@ -248,8 +268,22 @@ def main():
                    "details": label_notes})
 
     error_elements = [e for e in mapping.get("elements", []) if e.get("error") or e.get("x_error")]
-    semantics = spec.get("error_description") or mapping.get("error_type")
-    semantics_known = semantics in ("SD", "SEM", "95% CI") or bool(spec.get("error_description"))
+    error_specs = panel_targets
+    semantics_values = []
+    semantics_known = True
+    for panel_spec in error_specs:
+        if (panel_spec.get("error_type") or panel_spec.get("error_column") or panel_spec.get("error_columns") or
+                panel_spec.get("x_error_column") or panel_spec.get("y_error_column")):
+            value = panel_spec.get("error_description") or panel_spec.get("error_type") or \
+                (mapping.get("error_type") if not spec.get("panels") else None) or \
+                "precomputed; meaning requires confirmation"
+            semantics_values.append(str(value))
+            semantics_known = semantics_known and (value in ("SD", "SEM", "95% CI") or
+                                                  bool(panel_spec.get("error_description")))
+    if error_elements and not semantics_values:
+        semantics_values = [str(mapping.get("error_type") or "precomputed; meaning requires confirmation")]
+        semantics_known = False
+    semantics = "; ".join(semantics_values) if semantics_values else None
     checks.append({"check": "error_semantics",
                    "status": "pass" if (not error_elements or semantics_known) else "warn",
                    "error_elements": len(error_elements), "semantics": semantics,
@@ -267,6 +301,15 @@ def main():
         missing_exports.append("chart.pdf(invalid header)")
     checks.append({"check": "required_exports", "status": "pass" if not missing_exports else "fail",
                    "missing_or_invalid": missing_exports})
+    if pdf_valid:
+        page_size = pdf_page_size(pdf_path)
+        physical_width = page_size[0] * 25.4 / 72.0 if page_size else None
+        width_match = abs(physical_width - preset.get("width_mm", physical_width)) <= 0.75 \
+            if physical_width is not None else None
+        checks.append({"check": "pdf_physical_size",
+                       "status": "pass" if width_match is True else ("fail" if width_match is False else "warn"),
+                       "physical_width_mm": round(physical_width, 3) if physical_width is not None else None,
+                       "page_size_pt": page_size, "preset_width_match": width_match})
     png_path = os.path.join(args.outdir, "chart.png")
     if os.path.exists(png_path):
         try:
@@ -297,7 +340,7 @@ def main():
     if os.path.exists(caption_path):
         with open(caption_path, encoding="utf-8") as f:
             caption = f.read()
-    caption_ok = bool(caption) and (not error_elements or str(semantics) in caption)
+    caption_ok = bool(caption) and (not error_elements or all(value in caption for value in semantics_values))
     checks.append({"check": "reproducibility_package", "status": "pass" if snapshot_ok and caption_ok else "fail",
                    "source_snapshot": snapshot, "snapshot_hash_verified": snapshot_ok,
                    "caption_present": bool(caption), "caption_error_semantics_match": caption_ok})

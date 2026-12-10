@@ -11,6 +11,12 @@ description: 从论文、任务说明、表格或既有图稿生成和编辑科�
 
 科学正确性优先于模板美观：实体名、关系类型、方向、层级、数值与单位必须来自输入。不得凭领域常识补全看似合理的通路。PDF 必须用 PDF 文本工具读取；扫描图用 OCR/渲染工具查看。若输入含可编辑 SVG，应在原文件副本上做源保留编辑，不无故重绘；位图/PDF 无法恢复原图层时，在 `uncertainty` 说明。
 
+## 900 秒内的交付优先级
+
+- 只深入复核当前任务和目标 figure 所需材料，不把时间耗在全文无关闭系的整理上。按下方生成或源保留编辑分支，先走通一轮“实际图稿 → PNG/PDF → validation → finalize”，确保 `/app/output/result.json` 尽早存在。
+- 首次完整交付后，再针对 `fail` 和 PNG 目检发现的问题做一轮集中修复；只重跑受影响的后续步骤，不反复全量抽取或重画已通过的内容。
+- 工具缺失或科学问题无法解决时，保留真实 SVG/已有导出并运行 `finalize.py`，以 `partial` 和具体限制收尾；不得因追求零 warn 而耗尽预算或伪造完成状态。
+
 ## 先选择生成或源保留编辑
 
 若 `/input` 含既有 SVG 且任务是 edit/modify/adjust/编辑/修改，**不得运行 build_diagram.py 重画**，使用下方“源保留编辑”分支。只有生成新图，或源文件为不可恢复图层的位图/PDF时，才进入重建流水线。所有情况先运行 `parse_case.py`。
@@ -78,7 +84,7 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 
 ```bash
 python3 "$SKILL_DIR/scripts/edit_source.py" /app/work/source_edit_plan.json --materials /input --out /app/output/diagram.svg
-python3 "$SKILL_DIR/scripts/export_check.py" /app/output/diagram.svg --formats png,pdf --params "$SKILL_DIR/resources/journal_presets.json"
+python3 "$SKILL_DIR/scripts/export_check.py" /app/output/diagram.svg --formats png,pdf --params "$SKILL_DIR/resources/journal_presets.json" --preset auto
 python3 "$SKILL_DIR/scripts/validate_source_edit.py" /app/work /app/output --base-name diagram
 python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 ```
@@ -89,7 +95,7 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 
 - `diagram.svg`：真实 `<text>` 与 `<tspan>`，按 title/edges/nodes/legend 及每个实体/关系分组；关键元素有 `<!-- src:file#span -->`。
 - `diagram.png`、`diagram.pdf`：实际打开过的预览/导出件；PNG 记录像素、DPI 元数据和 RGB 色彩模式。
-- `entities_relations.json`：科学内容清单，含选中状态、证据、来源、置信度与修改记录。
+- `entities_relations.json`：科学内容清单，含选中状态、证据、来源、置信度与修改记录；生成模式的 `mapping` 也指向此文件。
 - `diagram_layout.json`：节点边界、连线方向、反馈边、未解析关系、节点重叠、直线/曲线/反馈路径交叉与穿节点、图例边界及徽标位置。
 - `diagram.export_report.json`、`validation.json`：实际导出与逐项校验，不把 warn 当 pass。
 - `provenance.json`：源文件 SHA-256、源版本、图元到来源映射、复现方法。
@@ -107,6 +113,6 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 
 ## 方法边界与复用资源
 
-`relation_lexicon.json` 定义关系语义和方向；`journal_presets.json` 定义 85/174 mm 宽度、DPI、字号与线宽下限；`palettes.json` 提供色盲友好配色。布局使用拓扑层级和重心排序减少交叉，反馈边不参与前向层级。复杂三维结构只降级为有来源的二维关系，不虚构空间位置。
+`relation_lexicon.json` 定义关系语义和方向；`journal_presets.json` 定义通用 85/174 mm 及 Nature 89/183 mm、Cell 85 mm、Science 58 mm 栏宽、DPI、字号与线宽下限；任务点名期刊时选择同名预设，不用 auto 覆盖。PDF 导出使用真实毫米页面并核对 MediaBox，`palettes.json` 提供色盲友好配色。布局使用拓扑层级和重心排序减少交叉，反馈边不参与前向层级。复杂三维结构只降级为有来源的二维关系，不虚构空间位置。
 
 最小输入、完整命令和示意输出见 `resources/example_minimal.md`；三个不同关系结构的自测题集见 `resources/case_gallery.md`；交付前逐项核对 `resources/checklist.md`；方法改进与创新边界见 `resources/method_notes.md`。三者均为示例与规范，不是正式案例答案。

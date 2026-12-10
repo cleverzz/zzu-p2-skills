@@ -116,8 +116,12 @@ def pick(table, task_text):
     if not nums:
         return None
     explicit = requested_type(task_text)
+    mean_text = task_text
+    for column in columns:
+        mean_text = re.sub(r"(?<!\w)" + re.escape(column["column"]) + r"(?!\w)", " ",
+                           mean_text, flags=re.I)
     mean_text = re.sub(r"\b[\w-]*(?:sd|sem|std|stderr|ci95)\b|\b(?:error|err)\b", " ",
-                       task_text, flags=re.I)  # 误差列名（如 mean_sd）不代表聚合请求
+                       mean_text, flags=re.I)  # 误差列名（如 mean_sd）不代表聚合请求
     spec = {"data_file": table["file"], "chart_type": explicit or "bar",
             "x": None, "y": None, "series": None, "facet": None,
             "aggregation": "mean" if wants_mean(mean_text) else "none",
@@ -214,7 +218,7 @@ def pick(table, task_text):
         if mapping:
             spec["error_columns"] = mapping
     sig_col = significance_column(table)
-    if sig_col:
+    if sig_col and spec.get("chart_type") == "bar":
         spec["significance_column"] = sig_col
         spec.setdefault("change_records", []).append(
             {"revision": spec.get("revision", 1), "action": "inference",

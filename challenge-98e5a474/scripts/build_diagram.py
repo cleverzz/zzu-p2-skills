@@ -60,6 +60,19 @@ def wrap_label(text, max_width=24, max_lines=None):
         width += tw
     if current.strip():
         lines.append(current.strip())
+    split_lines = []
+    for line in lines:
+        current, width = "", 0
+        for char in line:
+            char_width = display_width(char)
+            if current and width + char_width > max_width:
+                split_lines.append(current)
+                current, width = "", 0
+            current += char
+            width += char_width
+        if current:
+            split_lines.append(current)
+    lines = split_lines
     if max_lines is not None and len(lines) > max_lines:
         lines = lines[:max_lines]
         lines[-1] = lines[-1][:-1] + "…"
@@ -301,6 +314,8 @@ def main():
         single_label = "%s: single value %g (no gradient)" % (
             encoding_legend["label"], encoding_legend["min"])
         required_width = max(required_width, 48 + display_width(single_label) * 8.8)
+    elif encoding_legend:
+        required_width = max(required_width, 48 + display_width(encoding_legend["label"]) * 8.8)
     legend_width = int(math.ceil(required_width / 10.0) * 10)
     if legend_width + 40 > canvas_width:
         shift = (legend_width + 40 - canvas_width) / 2.0
@@ -448,7 +463,7 @@ def main():
         if style.get("badge"):
             mx, my = badge_point or ((start[0] + end[0]) / 2.0, (start[1] + end[1]) / 2.0)
             geometry[-1]["badge"] = {"center": [mx, my], "label": style["badge"]}
-            svg.append('<g class="modification"><circle cx="%.1f" cy="%.1f" r="12" fill="white" stroke="%s"/><text x="%.1f" y="%.1f" text-anchor="middle" font-size="16" fill="%s">%s</text></g>' %
+            svg.append('<g class="modification"><circle cx="%.1f" cy="%.1f" r="12" fill="white" stroke="%s"/><text x="%.1f" y="%.1f" text-anchor="middle" font-size="17" fill="%s">%s</text></g>' %
                        (mx, my, style["color"], mx, my + 5, style["color"], esc(style["badge"])))
     svg.append('</g>')
 

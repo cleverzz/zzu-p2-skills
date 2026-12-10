@@ -20,7 +20,7 @@
 ## 可核验与导出（对应结果可核验性）
 
 - [ ] SVG 为真实 `<text>`，文字可选、图层按节点/边分组、关键元素带来源注释。
-- [ ] PNG 实际像素/DPI/RGB 与预设一致；PDF 真实存在且区分矢量/位图后备。
+- [ ] PNG 实际像素/DPI/RGB 与预设一致；PDF 真实存在、MediaBox 物理栏宽与预设一致，并区分矢量/位图后备。
 - [ ] `provenance.json` 含源文件 SHA-256；`validation.json` 无 fail。
 - [ ] `result.json` 顶层契约字段填真实路径，`uncertainty` 列出未解决项。
 

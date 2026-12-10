@@ -26,7 +26,7 @@
 ## 可编辑与导出（对应可核验性）
 
 - [ ] SVG 真实 `<text>`，按 compartments/edges/nodes/legend 分组，关键图元带 `<!-- src:file#span -->`。
-- [ ] PNG/PDF 真实导出，PDF 区分矢量/位图后备；未指定栏宽时 auto 预设的缩放字号/线宽合规，指定模板时不覆盖任务要求；`provenance.json` 含源 SHA-256。
+- [ ] PNG/PDF 真实导出，PDF MediaBox 物理栏宽与预设一致并区分矢量/位图后备；未指定栏宽时 auto 预设的缩放字号/线宽合规，指定模板时不覆盖任务要求；`provenance.json` 含源 SHA-256。
 - [ ] 目检图例文字不越框、膜线不穿区室标题、修饰徽标贴合实际边；布局审计包含曲线和反馈正交路径，不只检查直线。
 - [ ] 编辑类任务：id/文字数/形状数不变，`source_original.svg` 保留，每项操作有来源 span。
 - [ ] `validation.json` 无 fail；`result.json` 状态如实，`uncertainty` 列出未解决歧义。

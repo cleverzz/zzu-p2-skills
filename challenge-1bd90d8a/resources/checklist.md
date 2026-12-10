@@ -22,7 +22,7 @@
 ## 可编辑与导出（对应可核验性）
 
 - [ ] SVG 为真实 `<text>`（`svg.fonttype=none`），中文按字体回退实际渲染，无方框/乱码（已打开 PNG 预览确认）。
-- [ ] PNG 像素/DPI/RGB、PDF 文件头、可选 TIFF(LZW) 与预设一致。
+- [ ] PNG 像素/DPI/RGB、PDF 文件头与 MediaBox 物理栏宽、可选 TIFF(LZW) 与预设一致。
 - [ ] `source_data.*` 快照 SHA-256 与 `mapping.json`/`provenance.json` 记录一致；`chart_caption.txt` 与图面一致。
 - [ ] `result.json` 顶层契约字段填真实路径，`status` 如实。
 

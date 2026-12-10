@@ -140,8 +140,8 @@ def stacked_bars(ax, df, spec, mapping, panel, report):
     if spec.get("error_column"):
         report.append({"check": "stacked_error", "column": spec.get("error_column"),
                        "warning": "error bars omitted on stacked bars; segment values are mapped instead"})
-    bottoms = [0.0] * len(xs)
-    mixed_sign = False
+    positive_bottoms = [0.0] * len(xs)
+    negative_bottoms = [0.0] * len(xs)
     for series_index, series_value in enumerate(series_values):
         heights, rows_all, vals_all = [], [], []
         for xvalue in xs:
@@ -156,24 +156,28 @@ def stacked_bars(ax, df, spec, mapping, panel, report):
             rows_all.append([int(r) for r in vals.index])
             vals_all.append(vals.tolist())
         drawn = [0.0 if pd.isna(h) else h for h in heights]
-        if any(h < 0 for h in drawn) and any(h > 0 for h in drawn):
-            mixed_sign = True
-        bars = ax.bar(range(len(xs)), drawn, width=0.8, bottom=bottoms,
+        bases = [positive_bottoms[i] if h >= 0 else negative_bottoms[i] for i, h in enumerate(drawn)]
+        bars = ax.bar(range(len(xs)), drawn, width=0.8, bottom=bases,
                       color=COLORS[series_index % len(COLORS)], alpha=0.9, label=str(series_value))
-        for rect, height, rows, src_vals, xvalue in zip(bars, drawn, rows_all, vals_all, xs):
-            add_bar_mapping(mapping, "bar", series_value, rows, src_vals, height, rect,
+        for i, (rect, height, source_height, rows, src_vals, xvalue) in enumerate(
+                zip(bars, drawn, heights, rows_all, vals_all, xs)):
+            add_bar_mapping(mapping, "bar", series_value, rows, src_vals,
+                            None if pd.isna(source_height) else source_height, rect,
                             ycol, xcol, xvalue, aggregation, None, panel, xrows=rows)
-            if spec.get("show_values", True) and height != 0:
-                base = bottoms[int(rect.get_x() + 0.5)]
-                cy = base + height / 2.0 if height > 0 else base + height / 2.0
+            if spec.get("show_values", True) and not pd.isna(source_height) and height != 0:
+                cy = bases[i] + height / 2.0
                 ax.text(rect.get_x() + rect.get_width() / 2, cy, "%.4g" % height,
                         ha="center", va="center",
                         fontsize=max(6, plt.rcParams["font.size"] - 2))
         for i, h in enumerate(drawn):
-            bottoms[i] += h
+            if h >= 0:
+                positive_bottoms[i] += h
+            else:
+                negative_bottoms[i] += h
+    mixed_sign = any(v > 0 for v in positive_bottoms) and any(v < 0 for v in negative_bottoms)
     if mixed_sign:
         report.append({"check": "stacked_sign", "warning":
-                       "stacked bars mix negative and positive values; verify the stacking semantics in the preview"})
+                       "positive and negative segments use separate baselines; verify the stacking semantics in the preview"})
     ax.set_xticks(range(len(xs)))
     labels = wrap_labels(xs)
     ax.set_xticklabels(labels, rotation=0 if max(len(x) for x in labels) < 12 else 30,
@@ -204,14 +208,23 @@ def pie_render(ax, df, spec, mapping, panel, report):
     finite = [v for v in values if v is not None and not pd.isna(v)]
     if not finite:
         raise ValueError("pie has no plottable values; nothing was fabricated")
-    total = float(sum(finite))
+    if any(v < 0 for v in finite):
+        raise ValueError("pie values must be nonnegative; negative source values are not valid slice angles")
+    plotted = []
+    for xvalue, value, rows, src_vals in zip(xs, values, rows_list, src_values):
+        if value is None or pd.isna(value):
+            report.append({"check": "pie_null", "category": plain(xvalue),
+                           "warning": "null slice omitted rather than drawn as zero"})
+            continue
+        plotted.append((xvalue, value, rows, src_vals))
+    total = float(sum(item[1] for item in plotted))
     if total <= 0:
         raise ValueError("pie values must sum to a positive number; got %r" % total)
-    labels = [str(x) for x in xs]
+    labels = [str(item[0]) for item in plotted]
     autopct = "%1.1f%%" if spec.get("show_values", True) else None
-    wedge_colors = [COLORS[i % len(COLORS)] for i in range(len(xs))]
+    wedge_colors = [COLORS[i % len(COLORS)] for i in range(len(plotted))]
     wedges, _texts, _pct = ax.pie(
-        [0.0 if v is None or pd.isna(v) else v for v in values],
+        [item[1] for item in plotted],
         labels=wrap_labels(labels), colors=wedge_colors,
         autopct=autopct, startangle=90, counterclock=False,
         textprops={"fontsize": max(6, plt.rcParams["font.size"] - 1)})
@@ -220,15 +233,14 @@ def pie_render(ax, df, spec, mapping, panel, report):
         luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
         label.set_color("white" if luminance < 0.55 else "black")
     ax.set_aspect("equal")
-    for index, wedge in enumerate(wedges):
-        value = values[index]
+    for wedge, (xvalue, value, rows, src_vals) in zip(wedges, plotted):
         item = {"kind": "wedge", "series": None, "panel": panel,
-                "source": {"column": ycol, "rows": rows_list[index],
-                           "source_values": src_values[index], "value": plain(value),
+                "source": {"column": ycol, "rows": rows,
+                           "source_values": src_vals, "value": plain(value),
                            "aggregation": aggregation},
-                "x_source": {"column": xcol, "value": plain(xs[index]), "rows": rows_list[index]},
-                "fraction": None if value is None or pd.isna(value) else float(value) / total,
-                "skipped_null": value is None or pd.isna(value), "_rect": wedge}
+                "x_source": {"column": xcol, "value": plain(xvalue), "rows": rows},
+                "fraction": float(value) / total,
+                "skipped_null": False, "_rect": wedge}
         mapping["elements"].append(item)
 
 
@@ -297,12 +309,13 @@ def grouped_bars(ax, df, spec, mapping, panel, report):
                 markers = sig_series.loc[selected].dropna()
                 markers = markers[markers.astype(str).str.strip() != ""]
                 if len(markers):
-                    marker = str(markers.iloc[0]).strip()
                     sig_rows = [int(r) for r in markers.index]
-                    significance = {"column": sig_col, "rows": sig_rows, "value": marker}
-                    if len(set(str(m).strip() for m in markers)) > 1:
+                    unique_markers = sorted(set(str(m).strip() for m in markers))
+                    if len(unique_markers) == 1:
+                        significance = {"column": sig_col, "rows": sig_rows, "value": unique_markers[0]}
+                    else:
                         report.append({"check": "significance", "column": sig_col,
-                                       "warning": "conflicting markers for x=%r series=%r; first marker drawn" %
+                                       "warning": "conflicting markers for x=%r series=%r; none drawn" %
                                                   (xvalue, series_value), "rows": sig_rows})
                 else:
                     report.append({"check": "significance", "column": sig_col,
@@ -349,8 +362,9 @@ def wide_xy_render(ax, df, spec, mapping, panel, report, chart_type):
     if not xcol or not ycols:
         raise ValueError("wide-form %s requires x and series_columns" % chart_type)
     ordered = df.sort_values(xcol) if chart_type == "line" else df
-    stacked_bottoms = [0.0] * len(ordered) if chart_type == "bar" and spec.get("stacked") else None
-    if stacked_bottoms is not None and any(spec.get("error_columns", {}).get(c) for c in ycols):
+    stacked_positive = [0.0] * len(ordered) if chart_type == "bar" and spec.get("stacked") else None
+    stacked_negative = [0.0] * len(ordered) if chart_type == "bar" and spec.get("stacked") else None
+    if stacked_positive is not None and any(spec.get("error_columns", {}).get(c) for c in ycols):
         report.append({"check": "stacked_error", "warning":
                        "error bars omitted on stacked bars; segment values are mapped instead"})
     for series_index, ycol in enumerate(ycols):
@@ -364,14 +378,18 @@ def wide_xy_render(ax, df, spec, mapping, panel, report, chart_type):
                                  color=color, capsize=3 if error_col else 0)
         else:
             count = len(ycols)
-            if stacked_bottoms is not None:
+            if stacked_positive is not None:
                 width = 0.8
                 positions = np.arange(len(ordered))
                 drawn = [0.0 if pd.isna(v) else float(v) for v in yvalues]
-                artist = ax.bar(positions, drawn, width=width, bottom=list(stacked_bottoms),
+                bases = [stacked_positive[i] if v >= 0 else stacked_negative[i] for i, v in enumerate(drawn)]
+                artist = ax.bar(positions, drawn, width=width, bottom=bases,
                                 label=label, color=color)
                 for i, v in enumerate(drawn):
-                    stacked_bottoms[i] += v
+                    if v >= 0:
+                        stacked_positive[i] += v
+                    else:
+                        stacked_negative[i] += v
             else:
                 width = 0.8 / count
                 positions = np.arange(len(ordered)) + (series_index - (count - 1) / 2.0) * width
@@ -396,6 +414,9 @@ def wide_xy_render(ax, df, spec, mapping, panel, report, chart_type):
             ax.set_xticks(range(len(ordered)))
             labels = wrap_labels(ordered[xcol].tolist())
             ax.set_xticklabels(labels)
+    if stacked_positive is not None and any(v > 0 for v in stacked_positive) and any(v < 0 for v in stacked_negative):
+        report.append({"check": "stacked_sign", "warning":
+                       "positive and negative segments use separate baselines; verify the stacking semantics in the preview"})
     place_legend(ax, spec.get("series_title"))
 
 
@@ -641,6 +662,17 @@ def render():
             os.remove(path)
     with open(os.path.join(args.workdir, "chart_spec.json"), encoding="utf-8") as f:
         spec = json.load(f)
+    if isinstance(spec.get("y"), list):
+        legacy_columns = [item.get("column") if isinstance(item, dict) else item for item in spec["y"]]
+        if not all(isinstance(column, str) for column in legacy_columns):
+            raise ValueError("legacy list-valued y must contain source column names")
+        series_columns = [column for column in legacy_columns if column != spec.get("x")]
+        if not series_columns:
+            raise ValueError("legacy list-valued y has no series distinct from x")
+        spec["series_columns"] = series_columns
+        spec["y"] = None
+        spec.setdefault("change_records", []).append(
+            {"action": "compatibility", "note": "Converted legacy list-valued y to series_columns; no values changed."})
     with open(args.styles, encoding="utf-8") as f:
         styles = json.load(f)
     preset = styles.get(spec.get("style_preset", "single_column_300dpi"), {})
@@ -756,10 +788,17 @@ def render():
     if spec.get("title"):
         fig.suptitle(spec["title"])
     error_specs = panel_specs if panel_specs is not None else [spec]
-    any_error = any(p.get("error_type") or p.get("error_column") or p.get("error_columns") or
-                    p.get("x_error_column") or p.get("y_error_column") for p in error_specs)
-    if any_error:
-        fig.text(0.99, 0.005, "Error bars: %s" % (spec.get("error_description") or spec.get("error_type") or "precomputed; meaning requires confirmation"),
+    error_labels = []
+    for index, panel_spec in enumerate(error_specs):
+        if (panel_spec.get("error_type") or panel_spec.get("error_column") or panel_spec.get("error_columns") or
+                panel_spec.get("x_error_column") or panel_spec.get("y_error_column")):
+            semantics = panel_spec.get("error_description") or panel_spec.get("error_type") or \
+                "precomputed; meaning requires confirmation"
+            error_labels.append("%s: %s" % (chr(65 + index), semantics) if panel_specs is not None
+                                else str(semantics))
+    error_text = "Error bars: " + "; ".join(error_labels) if error_labels else None
+    if error_text:
+        fig.text(0.99, 0.005, error_text,
                  ha="right", va="bottom", fontsize=max(6, preset.get("font_size_pt", 9) - 2))
 
     fig.canvas.draw()
@@ -793,22 +832,23 @@ def render():
     if facet:
         caption.append("Panels: %s = %s; letters A–%s." % (facet, ", ".join(map(str, facet_values)), chr(64 + n)))
     elif panel_specs is not None:
-        caption.append("Panels A–%s are heterogeneous; per-panel chart type and fields are recorded in chart_spec.json." % chr(64 + n))
+        panel_types = ", ".join("%s=%s" % (chr(65 + i), p.get("chart_type")) for i, p in enumerate(panel_specs))
+        caption.append("Heterogeneous panels: %s; per-panel fields are recorded in chart_spec.json." % panel_types)
     if spec.get("aggregation") == "mean":
         caption.append("Bar/point summary: arithmetic mean of the source rows recorded in mapping.json.")
     if chart_type == "pie":
         caption.append("Pie wedges are proportional to the displayed source values; percentages are derived from those values.")
     if spec.get("stacked"):
         caption.append("Stacked bars: each segment maps to its own source rows in mapping.json; totals are segment sums.")
-    if (spec.get("error_type") or spec.get("error_column") or spec.get("error_columns") or
-            spec.get("x_error_column") or spec.get("y_error_column")):
-        caption.append("Error bars: %s; source columns and rows are recorded in mapping.json." %
-                       (spec.get("error_description") or spec.get("error_type") or "precomputed, meaning requires confirmation"))
+    if error_text:
+        caption.append(error_text + "; source columns and rows are recorded in mapping.json.")
     if spec.get("show_n"):
         caption.append("n labels use the number of non-null source values for each plotted group.")
-    if spec.get("significance_column"):
-        caption.append("Significance markers (e.g. ns/*/**) are rendered verbatim from source column %s; "
-                       "no statistical test was computed by this Skill." % spec["significance_column"])
+    significance_columns = sorted(set(e.get("significance", {}).get("column") for e in mapping.get("elements", [])
+                                      if e.get("significance", {}).get("column")))
+    if significance_columns:
+        caption.append("Significance markers (e.g. ns/*/**) are rendered verbatim from source column(s) %s; "
+                       "no statistical test was computed by this Skill." % ", ".join(significance_columns))
     if any(r.get("check") == "numeric_conversion" for r in report):
         caption.append("Null/nonnumeric entries are not drawn and are listed in mapping.json; no zero imputation was used.")
     caption.append("Data: %s; SHA-256: %s; snapshot: %s." % (spec["data_file"], data_sha256, snapshot))

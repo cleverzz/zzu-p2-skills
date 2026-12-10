@@ -11,6 +11,12 @@ description: 从真实论文、机制文字、数据表或既有 SVG 生成与�
 
 PDF 必须用 `pdftotext` 或 `pypdf/PyPDF2` 实际读取，扫描图用 OCR/渲染工具检查。实际输入和原论文是事实依据：不得凭领域常识补通路、数值、方向或区室。自动正则只产生候选，**Agent 对照材料的科学复核不可省略**。
 
+## 900 秒内的交付优先级
+
+- 只深入复核当前任务和目标 figure 所需材料，不把时间耗在全文无关闭系的整理上。按下方生成或源保留编辑分支，先走通一轮“实际图稿 → PNG/PDF → validation → finalize”，确保 `/app/output/result.json` 尽早存在。
+- 首次完整交付后，再针对 `fail` 和 PNG 目检发现的问题做一轮集中修复；只重跑受影响的后续步骤，不反复全量抽取或重画已通过的内容。
+- 工具缺失或科学问题无法解决时，保留真实 SVG/已有导出并运行 `finalize.py`，以 `partial` 和具体限制收尾；不得因追求零 warn 而耗尽预算或伪造完成状态。
+
 ## 先选择生成或源保留编辑
 
 所有情况先运行：
@@ -50,7 +56,7 @@ python3 "$SKILL_DIR/scripts/validate_diagram.py" /app/work /app/output
 python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 ```
 
-布局按前向边拓扑分层；只有关闭已有路径的一条边作为反馈边外侧绕行，不能把整个环的每条边都标成反馈。明确区室使用分区通道，未知区室不默认胞质。`--preset auto` 依次检查单栏、双栏的实际缩放字号和线宽并选择首个合规预设；任务明确指定期刊/栏宽时必须改用指定预设，不得用 auto 覆盖。最后打开 PNG/PDF 预览，检查箭头、文字、遮挡、跨区室连线与图例；`validation.json` 有 fail 时修复，或将最终状态如实降为 partial。
+布局按前向边拓扑分层；只有关闭已有路径的一条边作为反馈边外侧绕行，不能把整个环的每条边都标成反馈。明确区室使用分区通道，未知区室不默认胞质。跨区室边优先直连，只有会穿过无关节点时才比较外侧正交通道；仅作为转运终点的区室不强制把其他实体拆成分区列。`--preset auto` 依次检查单栏、双栏的实际缩放字号和线宽并选择首个合规预设；任务明确指定期刊/栏宽时必须改用指定预设，不得用 auto 覆盖。最后打开 PNG/PDF 预览，检查箭头、文字、遮挡、跨区室连线与图例；`validation.json` 有 fail 时修复，或将最终状态如实降为 partial。
 
 ## 源保留编辑既有 SVG
 
@@ -71,7 +77,7 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 
 ```bash
 python3 "$SKILL_DIR/scripts/edit_source.py" /app/work/source_edit_plan.json --materials /input --out /app/output/pathway.svg
-python3 "$SKILL_DIR/scripts/export_check.py" /app/output/pathway.svg --formats png,pdf --params "$SKILL_DIR/resources/journal_presets.json"
+python3 "$SKILL_DIR/scripts/export_check.py" /app/output/pathway.svg --formats png,pdf --params "$SKILL_DIR/resources/journal_presets.json" --preset auto
 python3 "$SKILL_DIR/scripts/validate_source_edit.py" /app/work /app/output --base-name pathway
 python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 ```
@@ -92,4 +98,4 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 
 材料缺失、不可读、目标范围不明、实体歧义、来源冲突和数据矛盾分别记录；未知关系或区室不猜。图元过多时按任务的自然机制拆面板，不缩小到不可读。复杂三维结构只降级为有证据的二维关系，不虚构空间位置。
 
-`resources/bio_lexicon.json` 只负责候选识别，`journal_presets.json` 定义输出预设。最小输入、复核示例和示意输出见 `resources/example_minimal.md`；三个通路结构自测题集见 `resources/case_gallery.md`；交付前逐项核对 `resources/checklist.md`；方法改进与创新边界见 `resources/method_notes.md`。均为示例与规范，不是正式案例答案。
+`resources/bio_lexicon.json` 只负责候选识别；`journal_presets.json` 定义通用 85/174 mm 及 Nature 89/183 mm、Cell 85 mm、Science 58 mm 输出预设，任务点名期刊时选择同名预设，不用 auto 覆盖。PDF 使用真实毫米页面并核对 MediaBox。最小输入、复核示例和示意输出见 `resources/example_minimal.md`；三个通路结构自测题集见 `resources/case_gallery.md`；交付前逐项核对 `resources/checklist.md`；方法改进与创新边界见 `resources/method_notes.md`。均为示例与规范，不是正式案例答案。
