@@ -35,7 +35,7 @@ python3 "$SKILL_DIR/scripts/render_deck.py" /app/output/presentation.pptx --slid
 python3 "$SKILL_DIR/scripts/validate_deck.py" /app/work /app/output --materials /input
 ```
 
-生成器直接写 Open XML，保留模板的 `slideMasters/slideLayouts/theme`，替换幻灯片与备注页；模板原本没有 notesMaster 时，使用 `resources/notes_master.xml` 和独立 theme 补齐。重复渲染前会清理旧 PNG，避免误用历史预览。打开逐页 PNG 检查溢出、裁图、字体、图表编号和模板，再在 `render_report.json` 将 `visual_review` 改为实际检查记录并重跑 validate。
+生成器直接写 Open XML，保留模板的 `slideMasters/slideLayouts/theme`，替换幻灯片与备注页；模板原本没有 notesMaster 时，使用 `resources/notes_master.txt` 和独立 theme 补齐。重复渲染前会清理旧 PNG，避免误用历史预览。打开逐页 PNG 检查溢出、裁图、字体、图表编号和模板，再在 `render_report.json` 将 `visual_review` 改为实际检查记录并重跑 validate。
 
 ```bash
 python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
