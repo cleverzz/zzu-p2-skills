@@ -31,7 +31,7 @@ python3 "$SKILL_DIR/scripts/validate_deck.py" /app/work /app/output --materials 
 python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 ```
 
-生成器直接写 Open XML，保留实际 slideMaster/slideLayout/theme，页面和备注仍可编辑；模板原本没有 notesMaster 时，使用 `resources/notes_master.xml` 和独立 theme 补齐。重复渲染前会清理旧 PNG，避免误用历史预览。打开逐页 PNG 检查后，把检查记录写入 `render_report.json.visual_review` 并重跑 validate。
+生成器直接写 Open XML，保留实际 slideMaster/slideLayout/theme，页面和备注仍可编辑；模板原本没有 notesMaster 时，使用 `resources/notes_master.txt` 和独立 theme 补齐。重复渲染前会清理旧 PNG，避免误用历史预览。打开逐页 PNG 检查后，把检查记录写入 `render_report.json.visual_review` 并重跑 validate。
 
 ## 源保留局部编辑
 

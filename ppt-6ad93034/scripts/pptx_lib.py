@@ -130,7 +130,7 @@ def build(template, spec, out, materials):
             notes_list = ET.Element("{%s}notesMasterIdLst" % P)
             pres.insert(1, notes_list)
         ET.SubElement(notes_list, "{%s}notesMasterId" % P, {"{%s}id" % R: notes_rid})
-        resource = os.path.join(os.path.dirname(__file__), "..", "resources", "notes_master.xml")
+        resource = os.path.join(os.path.dirname(__file__), "..", "resources", "notes_master.txt")
         entries["ppt/notesMasters/notesMaster1.xml"] = open(resource, "rb").read()
         entries["ppt/notesMasters/_rels/notesMaster1.xml.rels"] = relationships([
             ("rId1", R + "/theme", "../theme/theme2.xml")]).encode("utf-8")
