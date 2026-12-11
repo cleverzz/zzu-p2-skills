@@ -25,6 +25,13 @@ def which(*names):
     return None
 
 
+def canonical_label(kind, token):
+    match = re.match(r"0*(\d+)([A-Za-z]?)$", str(token or ""))
+    if not match:
+        return "%s %s" % (kind, token)
+    return "%s %d%s" % (kind, int(match.group(1)), match.group(2).lower())
+
+
 def pdf_pages(pdf, workdir):
     """Return [{width, height, lines:[{x0,y0,x1,y1,text}]}] using pdftotext -bbox."""
     pdftotext = which("pdftotext")
@@ -89,7 +96,7 @@ def find_captions(pages):
             if len(line["text"]) < 12:
                 continue
             kind = "Figure" if match.group(1).lower().startswith(("fig", "图")) else "Table"
-            label = "%s %s" % (kind, match.group(2))
+            label = canonical_label(kind, match.group(2))
             top = 0.0
             for previous in reversed(page["lines"][:index]):
                 if previous["y1"] < line["y0"] - 6:
@@ -130,7 +137,7 @@ def main():
             match = re.search(r"(?:fig(?:ure)?)[.\s_-]*([0-9]{1,2})", name, re.I)
             if not match:
                 continue
-            figures.append({"label": "Figure %s" % match.group(1), "caption": "", "page": None,
+            figures.append({"label": canonical_label("Figure", match.group(1)), "caption": "", "page": None,
                             "page_label": "provided image", "bbox_pt": None,
                             "pdf": None, "path": os.path.abspath(os.path.join(root, name)),
                             "rendered": True, "source": "material"})

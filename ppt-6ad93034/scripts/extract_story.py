@@ -154,11 +154,16 @@ def compress(text, limit=58):
     return (acc or value[: int(limit)]).rstrip(",;，；")
 
 
+def canonical_figure_label(value):
+    match = re.search(r"(?:figure|fig\.?|图)\s*0*(\d+)([A-Za-z]?)", str(value or ""), re.I)
+    if not match:
+        return re.sub(r"\s+", " ", str(value or "").strip().lower())
+    return "figure %d%s" % (int(match.group(1)), match.group(2).lower())
+
+
 def figure_label(text):
     m = FIG.search(text or "")
-    if not m:
-        return None
-    return "Figure %s" % (m.group(1) or m.group(2))
+    return "Figure %s" % canonical_figure_label(m.group(0)).split(" ", 1)[1] if m else None
 
 
 def load_json(path, default):
@@ -320,21 +325,33 @@ def main():
         return picked
 
     def pull(role, count):
-        return pull_from([role] + list(borrow.get(role, ())), count)
+        picked = pull_from([role] + list(borrow.get(role, ())), count)
+        if len(picked) < count:
+            for item in sorted(sentences, key=lambda value: (value["file"], value["span"][0])):
+                key = (item["file"], item["span"][0])
+                if key in used_spans:
+                    continue
+                used_spans.add(key)
+                picked.append(item)
+                if len(picked) >= count:
+                    break
+        return picked
 
     figure_by_label = {}
     for figure in figure_list:
         if not figure.get("path"):
             continue
-        label = str(figure.get("label") or "").strip().lower().replace("fig.", "figure")
+        label = canonical_figure_label(figure.get("label"))
         if label:
             current = figure_by_label.get(label)
             if current is None or (figure.get("source") == "material" and current.get("source") != "material"):
                 figure_by_label[label] = figure
-    target_figure = str(summary.get("target_figure") or "").strip()
-    target_key = target_figure.lower().replace("fig.", "figure")
-    if target_key and target_key not in figure_by_label:
-        warnings.append("requested %s image was not extracted; the agent must report a partial result" % target_figure)
+    target_figures = summary.get("target_figures") or ([summary.get("target_figure")] if summary.get("target_figure") else [])
+    target_figures = [str(item).strip() for item in target_figures if str(item).strip()]
+    for target in target_figures:
+        target_key = canonical_figure_label(target)
+        if target_key not in figure_by_label:
+            warnings.append("requested %s image was not extracted; the agent must report a partial result" % target)
     figure_counter = {}
     hints = []
 
@@ -397,6 +414,7 @@ def main():
         # notes: a bridge plus the evidence pointer, never a copy of the bullets
         first = bullets[0] if bullets else ""
         source = evidence[0] if evidence else {"file": "case.json", "quote": ""}
+        source_pointer = "%s#%s" % (source.get("file"), source.get("span"))
         if is_chinese(first):
             bridge = {"problem": "先交代问题与缺口，再说明本页要回答什么。",
                       "methods": "讲清设计与对照，强调可复现的实验条件。",
@@ -405,7 +423,7 @@ def main():
                       "conclusion": "回收主线，点明这条结论能支撑到什么程度。",
                       "limitations": "主动交代边界，预判评审会追问的地方。",
                       "conclusion_limitations": "先回收主线，再明确结论的适用边界。"}.get(role, "承接上一页。")
-            slide["notes"] = "%s 证据：%s。" % (bridge, source.get("file"))
+            slide["notes"] = "%s 证据：%s。" % (bridge, source_pointer)
         else:
             bridge = {"problem": "Open with the gap, then the question this page answers.",
                       "methods": "Explain design and controls; stress what makes it reproducible.",
@@ -414,8 +432,38 @@ def main():
                       "conclusion": "Tie back to the main line and say how far it generalises.",
                       "limitations": "Name the boundary before the audience does.",
                       "conclusion_limitations": "Close the main line, then state the boundary of the claim."}.get(role, "Bridge from the previous page.")
-            slide["notes"] = "%s Evidence: %s." % (bridge, source.get("file"))
+            slide["notes"] = "%s Evidence: %s." % (bridge, source_pointer)
         slides.append(slide)
+
+    # Bind every figure explicitly named by the work order when a real candidate exists.
+    # Prefer a result/methods page without an image and use the source sentence that names it.
+    bound_keys = {canonical_figure_label((slide.get("image") or {}).get("label"))
+                  for slide in slides if slide.get("image")}
+    for target in target_figures:
+        target_key = canonical_figure_label(target)
+        figure = figure_by_label.get(target_key)
+        if not figure or target_key in bound_keys:
+            continue
+        candidates = ([slide for slide in slides if slide.get("role") == "results" and not slide.get("image")] +
+                      [slide for slide in slides if slide.get("role") == "methods" and not slide.get("image")])
+        if not candidates:
+            warnings.append("requested %s has no available result page for image binding" % target)
+            continue
+        slide = candidates[0]
+        reference = next((item for item in sentences if figure_label(item.get("text")) and
+                          canonical_figure_label(figure_label(item["text"])) == target_key), None)
+        if reference:
+            slide.setdefault("evidence", []).append({"file": reference["file"], "span": reference["span"],
+                                                       "quote": reference["text"]})
+            slide["notes"] += " Figure evidence: %s#%s." % (reference["file"], reference["span"])
+        else:
+            source_file = figure.get("pdf") or figure.get("page_label") or os.path.basename(figure.get("path", "figure"))
+            slide.setdefault("evidence", []).append({"file": source_file, "span": [0, 0], "quote": target})
+        position = "bottom" if len(slide.get("bullets") or []) >= 3 else "right"
+        slide["image"] = {"path": figure.get("path"), "label": figure.get("label") or target,
+                           "caption": figure.get("caption", ""), "position": position,
+                           "credit": "%s | %s" % (figure.get("label") or target, figure.get("page_label") or "source")}
+        bound_keys.add(target_key)
 
     # dedupe hints by label
     seen, unique_hints = set(), []
@@ -428,6 +476,7 @@ def main():
     out = {"case_id": summary.get("case_id"), "reviewed": False,
            "audience": summary.get("audience"), "duration_minutes": summary.get("duration_minutes"),
            "target_figure": summary.get("target_figure"),
+           "target_figures": target_figures,
            "requested_slide_count": requested, "template": summary.get("template"),
            "title_source": "first heading or first informative line of the primary document",
            "slides": slides, "figure_hints": unique_hints,

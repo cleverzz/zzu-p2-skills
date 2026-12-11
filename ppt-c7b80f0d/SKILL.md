@@ -44,7 +44,7 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 
 ## 既有 deck 的源保留编辑
 
-编辑/适配已有 PPTX 时，不运行生成器。先检查每页 shape id 和备注，在 `/app/work/deck_edit_plan.json` 写最小计划：`source_file` 加 operations，每项含 slide 和来源。支持 `set_text`（按 shape id）、`set_bullets`（按 shape id 替换多段正文）、`replace_text`（精确旧文本和 expected 数量）、`set_notes`、`replace_image`（替换指定页已有图片）。不得借局部编辑重排母版或重建全稿。
+编辑/适配已有 PPTX 时，不运行生成器。先检查每页 shape id 和备注，在 `/app/work/deck_edit_plan.json` 写最小计划：`source_file` 加 operations，每项含 slide 和来源。支持 `set_text`（按 shape id）、`set_bullets`（按 shape id 替换多段正文）、`replace_text`（精确旧文本和 expected 数量）、`set_notes`、`replace_image`（替换指定页已有图片）、`insert_image`（向既有页插入真实 PNG/JPEG）。不得借局部编辑重排母版或重建全稿。
 
 ```bash
 python3 "$SKILL_DIR/scripts/edit_deck.py" /app/work/deck_edit_plan.json --materials /input --out /app/output/presentation.pptx

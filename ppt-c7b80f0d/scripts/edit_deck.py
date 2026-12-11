@@ -7,17 +7,20 @@ Supported operations (each needs slide + source evidence):
   replace_text   exact old -> new inside one slide, expected match count
   set_notes      replace the speaker notes of one slide
   replace_image  swap the picture of one slide for another PNG/JPEG
+  insert_image   add a source image to a slide without rebuilding the deck
 """
 import argparse
 import json
 import os
+import re
 import shutil
 import zipfile
 import xml.etree.ElementTree as ET
 
-from pptx_lib import A, P, sha256
+from pptx_lib import A, P, EMU, PKG, _picture, sha256
 
 R = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+CT = "http://schemas.openxmlformats.org/package/2006/content-types"
 
 
 def para(text, size):
@@ -105,6 +108,61 @@ def replace_image(entries, number, new_path, materials):
     return {"media_part": media_part, "target": new_target, "bytes": len(payload)}
 
 
+def insert_image(entries, number, new_path, position="right"):
+    ext = os.path.splitext(new_path)[1].lower().lstrip(".")
+    if ext == "jpg":
+        ext = "jpeg"
+    if ext not in ("png", "jpeg"):
+        raise ValueError("inserted image must be PNG/JPEG")
+    slide_part = "ppt/slides/slide%d.xml" % number
+    rels_part = "ppt/slides/_rels/slide%d.xml.rels" % number
+    if slide_part not in entries or rels_part not in entries:
+        raise ValueError("slide %d has no editable relationship part" % number)
+    with open(new_path, "rb") as f:
+        payload = f.read()
+    rels = ET.fromstring(entries[rels_part])
+    used = []
+    for rel in rels:
+        match = re.match(r"rId(\d+)$", rel.get("Id", ""))
+        if match:
+            used.append(int(match.group(1)))
+    rid = "rId%d" % (max(used or [0]) + 1)
+    media_part = "ppt/media/inserted-%d.%s" % (number, ext)
+    entries[media_part] = payload
+    ET.SubElement(rels, "{%s}Relationship" % PKG,
+                  {"Id": rid, "Type": R + "/image", "Target": "../media/" + os.path.basename(media_part)})
+    entries[rels_part] = ET.tostring(rels, encoding="utf-8")
+
+    content_types = ET.fromstring(entries["[Content_Types].xml"])
+    if not any(item.get("Extension", "").lower() == ext for item in content_types):
+        ET.SubElement(content_types, "{%s}Default" % CT,
+                      {"Extension": ext, "ContentType": "image/" + ext})
+        entries["[Content_Types].xml"] = ET.tostring(content_types, encoding="utf-8")
+
+    root = ET.fromstring(entries[slide_part])
+    tree = root.find("{%s}cSld/{%s}spTree" % (P, P))
+    if tree is None:
+        raise ValueError("slide %d has no shape tree" % number)
+    ids = []
+    for node in root.iter("{%s}cNvPr" % P):
+        try:
+            ids.append(int(node.get("id")))
+        except (TypeError, ValueError):
+            pass
+    shape_id = max(ids or [1]) + 1
+    boxes = {
+        "right": (int(7.85 * EMU), int(1.45 * EMU), int(4.65 * EMU), int(4.45 * EMU)),
+        "bottom": (int(1.6 * EMU), int(4.0 * EMU), int(10.1 * EMU), int(2.4 * EMU)),
+        "full": (int(0.7 * EMU), int(1.4 * EMU), int(11.9 * EMU), int(4.9 * EMU)),
+    }
+    box = boxes.get(position, boxes["right"])
+    picture_fragment = _picture(rid, os.path.basename(new_path), box, shape_id=shape_id)
+    wrapper = '<root xmlns:p="%s" xmlns:a="%s" xmlns:r="%s">%s</root>' % (P, A, R, picture_fragment)
+    tree.append(ET.fromstring(wrapper)[0])
+    entries[slide_part] = ET.tostring(root, encoding="utf-8")
+    return {"media_part": media_part, "relationship": rid, "position": position, "bytes": len(payload)}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("plan")
@@ -137,12 +195,17 @@ def main():
                 text.text = ""
             entries[part] = ET.tostring(root, encoding="utf-8")
             detail = {"old": old, "new": op["text"]}
-        elif op.get("op") == "replace_image":
+        elif op.get("op") in ("replace_image", "insert_image"):
             raw = op["image"]["path"] if isinstance(op.get("image"), dict) else op["image"]
             new_path = raw if os.path.isabs(raw) else os.path.join(args.materials, raw)
             if not os.path.isfile(new_path):
-                raise ValueError("replacement image not found: %s" % raw)
-            detail = replace_image(entries, number, new_path, args.materials)
+                raise ValueError("image not found: %s" % raw)
+            if op.get("op") == "replace_image":
+                detail = replace_image(entries, number, new_path, args.materials)
+            else:
+                position = (op.get("image") or {}).get("position", op.get("position", "right")) \
+                    if isinstance(op.get("image"), dict) else op.get("position", "right")
+                detail = insert_image(entries, number, new_path, position)
         else:
             part = "ppt/slides/slide%d.xml" % number
             root = ET.fromstring(entries[part])

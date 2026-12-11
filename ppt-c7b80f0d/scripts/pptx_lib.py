@@ -284,13 +284,13 @@ def _body(paragraphs, size, box, ph_type="body", ph_idx="0", align=None, bullet=
             % (shape_id, esc(name), nvpr, x, y, w, h, content))
 
 
-def _picture(rel_id, name, box, ph_idx=None):
+def _picture(rel_id, name, box, ph_idx=None, shape_id=20):
     x, y, w, h = box
     nvpr = '<p:nvPr><p:ph type="pic" idx="%s"/></p:nvPr>' % ph_idx if ph_idx else "<p:nvPr/>"
     return ('<p:pic><p:nvPicPr><p:cNvPr id="%d" name="%s"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>%s</p:nvPicPr>'
             '<p:blipFill><a:blip r:embed="%s"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>'
             '<p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>'
-            % (20, esc(name), nvpr, rel_id, x, y, w, h))
+            % (shape_id, esc(name), nvpr, rel_id, x, y, w, h))
 
 
 def _slide_number(box, number):

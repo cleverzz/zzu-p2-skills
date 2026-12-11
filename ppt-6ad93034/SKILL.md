@@ -42,7 +42,8 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 - `set_bullets`：按 shape id 用多段 bullet 替换正文并保留字号；
 - `replace_text`：精确旧文本和 expected 数量，避免术语全局误替换；
 - `set_notes`：只改对应页备注，不复制页面文字；
-- `replace_image`：替换指定页已有图片，保留其余页面和模板资源不变。
+- `replace_image`：替换指定页已有图片，保留其余页面和模板资源不变；
+- `insert_image`：向没有图片的既有页插入真实 PNG/JPEG，不重建 deck。
 
 ```bash
 python3 "$SKILL_DIR/scripts/edit_deck.py" /app/work/deck_edit_plan.json --materials /input --out /app/output/presentation.pptx

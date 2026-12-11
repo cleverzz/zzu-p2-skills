@@ -27,6 +27,16 @@ def numbers(text):
     return set(token.replace(",", "") for token in re.findall(r"\d+(?:\.\d+)?", text or ""))
 
 
+def figure_key(value):
+    match = re.search(r"(?:figure|fig\.?|图)\s*0*(\d+)([A-Za-z]?)", str(value or ""), re.I)
+    return "figure %d%s" % (int(match.group(1)), match.group(2).lower()) if match else str(value or "").strip().lower()
+
+
+def measurements(text):
+    pattern = r"\d+(?:\.\d+)?\s*(?:mg/mL|µg/mL|ug/mL|mg|µg|ug|ng|kg|g|mM|uM|µM|nM|pM|mL|µL|uL|h|hr|hours?|min|minutes?|s|sec|seconds?|°C|%|fold|x)"
+    return set(re.sub(r"\s+", "", token).casefold() for token in re.findall(pattern, text or "", re.I))
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("workdir")
@@ -91,7 +101,7 @@ def main():
                        "theme": build.get("theme_preserved")})
 
     evidence_errors, note_errors, density_warnings, image_errors = [], [], [], []
-    numeric_errors, leak_errors, quote_missing, placeholders = [], [], [], []
+    numeric_errors, measurement_errors, leak_errors, quote_missing, placeholders = [], [], [], [], []
     figure_binding_errors = []
     retained_images = []
     embedded_media = [n for n in names if n.startswith("ppt/media/") and not n.endswith("/")]
@@ -120,11 +130,15 @@ def main():
         if evidence and not quotes:
             quote_missing.append("s%d" % index)
         allowed = " ".join(quotes)
-        if allowed and slide.get("role") != "title":
-            for bullet in bullets:
-                missing = sorted(numbers(bullet) - numbers(allowed))
-                if missing:
+        if allowed:
+            claim_texts = [str(slide.get("title") or "")] + bullets
+            for claim in claim_texts:
+                missing = sorted(numbers(claim) - numbers(allowed))
+                if missing and slide.get("role") != "title":
                     numeric_errors.append("s%d:%s not in evidence" % (index, ",".join(missing)))
+                missing_measurements = sorted(measurements(claim) - measurements(allowed))
+                if missing_measurements and slide.get("role") != "title":
+                    measurement_errors.append("s%d:%s not in evidence" % (index, ",".join(missing_measurements)))
 
         note_text = re.sub(r"\s+", " ", slide.get("notes", "")).strip()
         bullet_text = re.sub(r"\s+", " ", " ".join(bullets)).strip()
@@ -144,17 +158,20 @@ def main():
             if label and quotes and label.replace("fig.", "figure") not in " ".join(quotes).lower():
                 image_errors.append("s%d:label-not-in-evidence" % index)
 
-    target_figure = str(spec.get("target_figure") or "").strip().lower().replace("fig.", "figure")
-    if target_figure:
-        bound = any(str((slide.get("image") or {}).get("label") or "").strip().lower().replace("fig.", "figure") == target_figure
-                    for slide in slides)
-        if not bound:
-            figure_binding_errors.append("requested %s is not bound to a slide image" % spec.get("target_figure"))
+    target_figures = spec.get("target_figures") or ([spec.get("target_figure")] if spec.get("target_figure") else [])
+    bound_figures = {figure_key((slide.get("image") or {}).get("label")) for slide in slides if slide.get("image")}
+    for target in target_figures:
+        target_key = figure_key(target)
+        if target_key not in bound_figures:
+            figure_binding_errors.append("requested %s is not bound to a slide image" % target)
 
     checks.append({"check": "page_evidence", "status": "pass" if not evidence_errors else "fail", "errors": evidence_errors})
     checks.append({"check": "numeric_consistency", "status": "pass" if not numeric_errors else "fail",
                    "errors": numeric_errors,
                    "note": "every number on a slide must appear in that slide's evidence quote"})
+    checks.append({"check": "measurement_consistency", "status": "pass" if not measurement_errors else "fail",
+                   "errors": measurement_errors,
+                   "note": "every number+unit measurement on a slide must appear in its evidence quote"})
     checks.append({"check": "task_instruction_leakage", "status": "pass" if not leak_errors else "fail",
                    "errors": leak_errors})
     checks.append({"check": "placeholders_resolved", "status": "pass" if not placeholders else "fail",

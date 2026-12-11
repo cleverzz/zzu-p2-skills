@@ -136,10 +136,18 @@ def main():
             print("warn: case.json parse error: %s" % exc, file=sys.stderr)
     task = read_text(args.task_md)
     blob = (json.dumps(case, ensure_ascii=False) if case else "") + "\n" + task
-    target_match = re.search(r"(?:figure|fig\.?|图)\s*0*(\d+[A-Za-z]?)", blob, re.I)
-    target_figure = case.get("figure_id") or case.get("target_figure")
-    if not target_figure and target_match:
-        target_figure = "Figure %s" % target_match.group(1)
+    target_matches = re.findall(r"(?:figure|fig\.?|图)\s*0*(\d+)([A-Za-z]?)", blob, re.I)
+    target_figures = []
+    for number, suffix in target_matches:
+        label = "Figure %d%s" % (int(number), suffix.lower())
+        if label not in target_figures:
+            target_figures.append(label)
+    explicit_target = case.get("figure_id") or case.get("target_figure")
+    if isinstance(explicit_target, list):
+        target_figures = [str(item) for item in explicit_target]
+    elif explicit_target:
+        target_figures = [str(explicit_target)]
+    target_figure = target_figures[0] if target_figures else None
 
     deck_kind = any(k in blob.lower() for k in ("slide", "ppt", "presentation", "deck", "幻灯片", "演示"))
     slide_count = parse_slide_count(case, blob) or (12 if deck_kind else None)
@@ -158,6 +166,9 @@ def main():
                 materials.append(file_entry(in_dir, path))
 
     decks = [m for m in materials if m["kind"] == "deck"]
+    edit_requested = bool(re.search(
+        r"\b(?:edit|modify|adapt|adjust|replace|recolor|reverse)\b|编辑|修改|适配|调整|替换|改色|反向",
+        blob, re.I)) or case.get("mode") == "edit" or case.get("task_type") == "edit"
     template = None
     starting = None
     for deck in decks:
@@ -166,7 +177,7 @@ def main():
             template = template or deck
         elif any(k in low for k in ("starting", "source", "original", "existing", "draft", "current", "现有", "原稿")):
             starting = starting or deck
-    if template is None and len(decks) == 1:
+    if template is None and starting is None and len(decks) == 1:
         template = decks[0]
     if starting is None and len(decks) > 1:
         for deck in decks:
@@ -186,13 +197,15 @@ def main():
         "constraints": case.get("constraints") or case.get("input_constraints") or "unknown",
         "source_version": case.get("version") or case.get("source_version") or "unspecified",
         "target_figure": target_figure,
+        "target_figures": target_figures,
         "slide_count": slide_count,
         "duration_minutes": duration,
         "audience": audience,
         "pptx_materials": [m["name"] for m in decks],
         "template": template["name"] if template else None,
         "starting_deck": starting["name"] if starting else None,
-        "mode": "edit" if (starting and not template) else "generate",
+        "edit_requested": edit_requested,
+        "mode": "edit" if (starting and edit_requested) else "generate",
         "figure_materials": [m["name"] for m in materials if m["kind"] in ("image", "vector")],
         "raw_keys": sorted(case.keys()),
         "status": "parsed",
