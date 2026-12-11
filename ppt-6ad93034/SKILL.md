@@ -7,7 +7,7 @@ description: 生成和多轮编辑可编辑学术 PPT，支持固定受众/页�
 
 ## 工作单与事实边界
 
-读取 `/input/case.json`、`/input/task.md` 和全部材料，确认生成还是编辑、受众、时长、准确页数、模板和起始 deck。中间文件放 `/app/work`，最终放 `/app/output`。PDF 实际解析，图像用 PDF/OCR/Office 工具提取；数字、单位、图注和引用不得按印象改写，缺图或槽位不足必须说明。
+读取 `/input/case.json`、`/input/task.md` 和全部材料，确认生成还是编辑、受众、时长、准确页数、模板和起始 deck。中间文件放 `/app/work`，最终放 `/app/output`。PDF 实际解析，图像用 PDF/OCR/Office 工具提取；数字、单位、图注和引用不得按印象改写，缺图或槽位不足必须说明。4 页任务必须显式合并问题+方法、结论+限制，不能用增加页数替代取舍。
 
 ## 900 秒交付优先级
 
@@ -19,10 +19,11 @@ description: 生成和多轮编辑可编辑学术 PPT，支持固定受众/页�
 SKILL_DIR=/skills/weekly-skill
 mkdir -p /app/work /app/output
 python3 "$SKILL_DIR/scripts/parse_case.py" /input/case.json /input/task.md --workdir /app/work
+python3 "$SKILL_DIR/scripts/extract_figures.py" /app/work --materials /input
 python3 "$SKILL_DIR/scripts/extract_story.py" /app/work --materials /input
 ```
 
-打开 `/app/work/deck_spec.json` 复核：一页一个主张，按问题→方法→关键证据→结论/限制重排；满足准确页数，每页 1–5 个短要点和独立讲解备注。每页 `evidence[]` 保留 `file/span`，`image.path` 只能指向真实 PNG/JPEG，不能生成占位图。模板必须是实际 `.pptx`。设 `reviewed=true` 并记录取舍后：
+打开 `/app/work/deck_spec.json` 复核：一页一个主张，按问题→方法→关键证据→结论/限制重排；满足准确页数，每页 1–5 个短要点和独立讲解备注。若任务指定 Figure/Fig，必须在 `figures.json` 中确认同编号的真实图像，并把它绑定到对应页；找不到真实图像时不得用占位图，必须以 partial 收尾。每页 `evidence[]` 保留 `file/span`，`image.path` 只能指向真实 PNG/JPEG，`image.caption` 若存在会随图注渲染并参与溢出检查，不能生成占位图。模板必须是实际 `.pptx`。设 `reviewed=true` 并记录取舍后：
 
 ```bash
 python3 "$SKILL_DIR/scripts/build_deck.py" /app/work --materials /input --out /app/output/presentation.pptx
@@ -38,8 +39,10 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 编辑已有 deck 时不运行生成器。先检查每页 shape id 与备注，在 `deck_edit_plan.json` 写最小计划：`source_file` 加 operations，每项含 slide 和来源。支持：
 
 - `set_text`：按 shape id 改标题或正文；
+- `set_bullets`：按 shape id 用多段 bullet 替换正文并保留字号；
 - `replace_text`：精确旧文本和 expected 数量，避免术语全局误替换；
-- `set_notes`：只改对应页备注，不复制页面文字。
+- `set_notes`：只改对应页备注，不复制页面文字；
+- `replace_image`：替换指定页已有图片，保留其余页面和模板资源不变。
 
 ```bash
 python3 "$SKILL_DIR/scripts/edit_deck.py" /app/work/deck_edit_plan.json --materials /input --out /app/output/presentation.pptx

@@ -19,13 +19,14 @@ description: 将真实论文和研究材料转成固定受众/时长/页数的�
 SKILL_DIR=/skills/weekly-skill
 mkdir -p /app/work /app/output
 python3 "$SKILL_DIR/scripts/parse_case.py" /input/case.json /input/task.md --workdir /app/work
+python3 "$SKILL_DIR/scripts/extract_figures.py" /app/work --materials /input
 python3 "$SKILL_DIR/scripts/extract_story.py" /app/work --materials /input
 ```
 
 复核 `/app/work/deck_spec.json`，不是直接渲染自动候选：
 
-- 一页一个主张，按“问题→方法→关键证据→结论/限制”重排，不按论文段落切页。满足 `requested_slide_count`，保留受众与时长。
-- 每页 1–5 个短要点，数字、单位、图表编号和条件与原文一致。每页 `evidence[]` 必须有 `file/span`；图像在 `image.path` 指向材料中的真实 PNG/JPEG，PDF/矢量图先用工具渲染，禁止占位图或编造曲线。
+- 一页一个主张，按“问题→方法→关键证据→结论/限制”重排，不按论文段落切页。满足 `requested_slide_count`，保留受众与时长；4页任务优先合并“问题+方法”和“结论+限制”，不得丢掉限制条件。
+- 每页 1–5 个短要点，数字、单位、图表编号和条件与原文一致。每页 `evidence[]` 必须有 `file/span`；图像在 `image.path` 指向材料中的真实 PNG/JPEG，`image.caption` 若存在会随图注渲染并参与溢出检查；PDF/矢量图先用 `extract_figures.py` 定位并渲染，禁止占位图或编造曲线。若任务指定 Figure/Fig，必须绑定同编号真实图像；找不到时以 partial 收尾。
 - `notes` 写过渡、强调点和补充证据，不得复制页面要点。无法确定的内容写入不确定性，不伪造来源。
 - `template` 填实际 `.pptx`。复核后设 `reviewed=true`，记录 `change_records`。
 
@@ -43,7 +44,7 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 
 ## 既有 deck 的源保留编辑
 
-编辑/适配已有 PPTX 时，不运行生成器。先检查每页 shape id 和备注，在 `/app/work/deck_edit_plan.json` 写最小计划：`source_file` 加 operations，每项含 slide 和来源。支持 `set_text`（按 shape id）、`replace_text`（精确旧文本和 expected 数量）、`set_notes`。不得借局部编辑重排母版或重建全稿。
+编辑/适配已有 PPTX 时，不运行生成器。先检查每页 shape id 和备注，在 `/app/work/deck_edit_plan.json` 写最小计划：`source_file` 加 operations，每项含 slide 和来源。支持 `set_text`（按 shape id）、`set_bullets`（按 shape id 替换多段正文）、`replace_text`（精确旧文本和 expected 数量）、`set_notes`、`replace_image`（替换指定页已有图片）。不得借局部编辑重排母版或重建全稿。
 
 ```bash
 python3 "$SKILL_DIR/scripts/edit_deck.py" /app/work/deck_edit_plan.json --materials /input --out /app/output/presentation.pptx

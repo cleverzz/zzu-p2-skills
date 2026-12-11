@@ -6,7 +6,7 @@
 
 ## 好作品
 
-`academic-deck-studio` 以页级 `deck_spec` 组织主张、证据、真实图像和独立备注，用 Open XML 保留实际模板母版/布局/主题。局部编辑按 slide/shape 精确执行并保留原稿；逐 shape/备注 diff 检测非预期修改，真实 PowerPoint/LibreOffice 渲染检查版面。
+`academic-deck-studio` 以页级 `deck_spec` 组织主张、证据、真实图像和独立备注，用 Open XML 保留实际模板母版/布局/主题。先从 PDF/材料定位并渲染真实图表，再按准确页数合并主线页面；局部编辑按 slide/shape 精确执行并保留原稿；逐 shape/备注 diff 检测非预期修改，真实 PowerPoint/LibreOffice 渲染检查版面。
 
 ## 好效果
 

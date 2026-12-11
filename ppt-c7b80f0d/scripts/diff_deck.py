@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Create a slide/shape/notes diff between two PPTX versions."""
 import argparse
+import hashlib
 import json
 import os
+import posixpath
 import re
 import zipfile
 import xml.etree.ElementTree as ET
-from pptx_lib import A, P
+from pptx_lib import A, P, R
 
 
 def slide_content(z, number):
@@ -17,12 +19,29 @@ def slide_content(z, number):
         if props is not None:
             shapes[props.get("id")] = {"name": props.get("name"),
                                        "text": "\n".join(t.text or "" for t in shape.findall(".//{%s}t" % A))}
+    images = []
+    rel_part = "ppt/slides/_rels/slide%d.xml.rels" % number
+    if rel_part in z.namelist():
+        rels = ET.fromstring(z.read(rel_part))
+        rel_map = {rel.get("Id"): rel for rel in rels if rel.get("Type", "").endswith("/image")}
+        for blip in root.iter("{%s}blip" % A):
+            rid = blip.get("{%s}embed" % R)
+            rel = rel_map.get(rid)
+            if rel is None:
+                continue
+            target = rel.get("Target") or ""
+            part = posixpath.normpath(posixpath.join("ppt/slides", target))
+            try:
+                digest = hashlib.sha256(z.read(part)).hexdigest()
+            except KeyError:
+                digest = None
+            images.append({"target": target, "sha256": digest})
     notes = ""
     note_part = "ppt/notesSlides/notesSlide%d.xml" % number
     if note_part in z.namelist():
         root = ET.fromstring(z.read(note_part))
         notes = "\n".join(t.text or "" for t in root.findall(".//{%s}t" % A))
-    return shapes, notes
+    return shapes, notes, images
 
 
 def main():
@@ -39,15 +58,16 @@ def main():
                           if re.match(r"ppt/slides/slide(\d+)\.xml$", n)})
         changes = []
         for number in numbers:
-            old_shapes, old_notes = slide_content(before, number)
-            new_shapes, new_notes = slide_content(after, number)
+            old_shapes, old_notes, old_images = slide_content(before, number)
+            new_shapes, new_notes, new_images = slide_content(after, number)
             shape_changes = []
             for shape_id in sorted(set(old_shapes) | set(new_shapes)):
                 old, new = old_shapes.get(shape_id), new_shapes.get(shape_id)
                 if old != new:
                     shape_changes.append({"id": shape_id, "old": old, "new": new})
-            if shape_changes or old_notes != new_notes:
+            if shape_changes or old_notes != new_notes or old_images != new_images:
                 changes.append({"slide": number, "shapes": shape_changes,
+                                "images": {"old": old_images, "new": new_images} if old_images != new_images else None,
                                 "notes": {"old": old_notes, "new": new_notes} if old_notes != new_notes else None})
         template_parts = [n for n in before.namelist() if n.startswith(("ppt/slideMasters/", "ppt/slideLayouts/", "ppt/theme/"))]
         unchanged = all(n in after.namelist() and before.read(n) == after.read(n) for n in template_parts)

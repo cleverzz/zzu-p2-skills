@@ -5,10 +5,12 @@ The output is a reviewable candidate list, not a claim of scientific truth.
 Only selected, non-annotation entities are rendered by build_diagram.py.
 """
 import argparse
+import html
 import json
 import os
 import re
 import subprocess
+import zipfile
 
 UNIT = re.compile(r"(\d+(?:\.\d+)?\s?(?:mg|ug|µg|ng|mM|uM|µM|nM|mL|µL|uL|h|hr|min|°C|kDa|bp))", re.I)
 STEP = re.compile(r"(步骤\s?[0-9一二三四五六七八九十]+|step\s?\d+)", re.I)
@@ -51,9 +53,24 @@ def extract_pdf(path):
         return "", "PDF not extracted: install/use pdftotext or pypdf; CLI error: %s" % cli_error
 
 
+def extract_docx(path):
+    """Extract paragraph text from a DOCX without requiring python-docx."""
+    try:
+        with zipfile.ZipFile(path) as archive:
+            xml = archive.read("word/document.xml").decode("utf-8", "replace")
+    except (OSError, KeyError, zipfile.BadZipFile) as exc:
+        return "", "DOCX extraction failed: %s" % exc
+    xml = re.sub(r"</w:p>", "\n", xml)
+    xml = re.sub(r"<w:tab[^>]*/>", "\t", xml)
+    text = re.sub(r"<[^>]+>", "", xml)
+    return html.unescape(re.sub(r"\n{3,}", "\n\n", text)).strip(), None
+
+
 def read_material(path):
     if path.lower().endswith(".pdf"):
         return extract_pdf(path)
+    if path.lower().endswith(".docx"):
+        return extract_docx(path)
     if not path.lower().endswith((".txt", ".md", ".csv", ".tsv", ".json", ".svg")):
         return "", "automatic text extraction unsupported; use OCR/render inspection for this material"
     try:
