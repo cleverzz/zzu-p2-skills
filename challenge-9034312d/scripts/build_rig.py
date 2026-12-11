@@ -82,6 +82,41 @@ def main():
                 index += 1
             current_y += GY
         y_of = {nm: y for nm, (x, y) in pos.items()}
+        parallel_sets = [set(group) for group in parallel_groups if len(group) > 1]
+        parallel_lookup = {name: group for group in parallel_sets for name in group}
+        flow_seq_edges = []
+        for edge in seq_edges:
+            same_group = edge["from"] in parallel_lookup and edge["to"] in parallel_lookup and \
+                parallel_lookup[edge["from"]] is parallel_lookup[edge["to"]]
+            if not same_group:
+                flow_seq_edges.append(edge)
+        ordered_steps = [name for name, _label, _source in node_names if name != "END"]
+        for group in parallel_sets:
+            members = [name for name in ordered_steps if name in group]
+            if not members:
+                continue
+            first = ordered_steps.index(members[0])
+            last = ordered_steps.index(members[-1])
+            previous = ordered_steps[first - 1] if first > 0 else None
+            following = ordered_steps[last + 1] if last + 1 < len(ordered_steps) else None
+            source = next((item[2] for item in node_names if item[0] == members[0]), {})
+            if previous:
+                for member in members:
+                    flow_seq_edges.append({"from": previous, "to": member, "kind": "sequence",
+                                           "direction": "forward", "verb": "parallel branch",
+                                           "inferred": False, "source": source})
+            if following:
+                for member in members:
+                    flow_seq_edges.append({"from": member, "to": following, "kind": "sequence",
+                                           "direction": "forward", "verb": "parallel merge",
+                                           "inferred": False, "source": source})
+        unique_flow_seq, seen_flow_seq = [], set()
+        for edge in flow_seq_edges:
+            key = (edge.get("from"), edge.get("to"), edge.get("kind"))
+            if key not in seen_flow_seq:
+                seen_flow_seq.add(key)
+                unique_flow_seq.append(edge)
+        flow_seq_edges = unique_flow_seq
         # map pipe connections onto steps via part mentions, then classify loops
         def steps_mentioning(name):
             return [nm for nm, label, _ in node_names
@@ -90,13 +125,13 @@ def main():
         flow_pipe = []
         for e in conn_edges:
             fa = steps_mentioning(e["from"]); fb = steps_mentioning(e["to"])
-            if fa and fb:
+            if fa and fb and fa[0] != fb[0]:
                 flow_pipe.append({"from": fa[0], "to": fb[0], "kind": "flow",
                                   "direction": e.get("direction", "unspecified"),
                                   "verb": e.get("verb"), "inferred": e.get("inferred", False),
                                   "source": e.get("source", {}), "via": [e["from"], e["to"]]})
         loop_edges, normal_edges = [], []
-        for e in seq_edges + flow_pipe:
+        for e in flow_seq_edges + flow_pipe:
             if e["from"] in y_of and e["to"] in y_of and y_of[e["to"]] < y_of[e["from"]]:
                 loop_edges.append(e)
             elif e.get("direction") == "back" and e["from"] in y_of and e["to"] in y_of:
@@ -198,8 +233,9 @@ def main():
                 method_lines = all_method_lines[:2]
                 if len(all_method_lines) > 2:
                     route_overflow.append({"phase": nm, "field": "methods"})
+            milestones = [str(item) for item in (phase.get("milestones") or [])]
             extra = 16 * max(0, len(name_lines) - 2) + 15 * max(0, len(goal_lines) - 2) + \
-                (14 if method_lines else 0)
+                (14 if method_lines else 0) + 24 * max(0, len(milestones) - 1)
             s.append(f'<rect x="{x-105:.0f}" y="{y-52:.0f}" width="210" height="{172+extra}" rx="8" fill="#f4f6f8" stroke="#2166ac" stroke-width="1.4"/>')
             for j, line in enumerate(name_lines):
                 s.append(f'<text x="{x:.0f}" y="{y-30+16*j:.0f}" text-anchor="middle" font-size="13" font-weight="bold">{esc(line)}</text>')
@@ -209,15 +245,15 @@ def main():
             method_y = y + 53 + 16 * max(0, len(name_lines) - 2) + 15 * max(0, len(goal_lines) - 2)
             for j, line in enumerate(method_lines):
                 s.append(f'<text x="{x-94:.0f}" y="{method_y+14*j:.0f}" font-size="10" fill="#586675">{esc(line)}</text>')
-            if phase.get("milestones"):
-                milestone_y = y + 86 + extra
-                s.append(f'<path d="M {x:.0f} {milestone_y-10:.0f} L {x+10:.0f} {milestone_y:.0f} L {x:.0f} {milestone_y+10:.0f} L {x-10:.0f} {milestone_y:.0f} z" fill="#e08214"/>')
-                all_milestone = textwrap.wrap(str(phase["milestones"][0]), width=22)
-                milestone = all_milestone[:1]
-                if len(all_milestone) > 1:
-                    route_overflow.append({"phase": nm, "field": "milestone"})
-                if milestone:
-                    s.append(f'<text x="{x:.0f}" y="{milestone_y+26:.0f}" text-anchor="middle" font-size="10">{esc(milestone[0])}</text>')
+            if milestones:
+                milestone_y = y + 86 + extra - 24 * max(0, len(milestones) - 1)
+                for milestone_index, milestone_text in enumerate(milestones):
+                    current_y = milestone_y + milestone_index * 24
+                    s.append(f'<path d="M {x:.0f} {current_y-8:.0f} L {x+8:.0f} {current_y:.0f} L {x:.0f} {current_y+8:.0f} L {x-8:.0f} {current_y:.0f} z" fill="#e08214"/>')
+                    milestone_lines = textwrap.wrap(milestone_text, width=22)
+                    if len(milestone_lines) > 1:
+                        route_overflow.append({"phase": nm, "field": "milestone", "index": milestone_index})
+                    s.append(f'<text x="{x+16:.0f}" y="{current_y+4:.0f}" font-size="10">{esc(milestone_lines[0] if milestone_lines else milestone_text)}</text>')
         else:
             s.append(f'<rect x="{x-bw/2:.0f}" y="{y-22:.0f}" width="{bw:.0f}" height="44" rx="6" fill="#f4f6f8" stroke="#333" stroke-width="1.2"/>')
         if mode != "route":

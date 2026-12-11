@@ -23,6 +23,14 @@ def main():
                    "reviewed": bool(st.get("reviewed")),
                    "note": "agent must compare parts, steps, phases and directions with the source"})
 
+    provenance_items = list(st.get("parts", [])) + list(st.get("steps", [])) + \
+        list(st.get("edges", [])) + list(st.get("phases", []))
+    missing_provenance = [item.get("id") or item.get("name") or item.get("from")
+                          for item in provenance_items
+                          if not isinstance((item.get("source") or {}).get("span"), list)]
+    checks.append({"check": "source_provenance", "status": "pass" if not missing_provenance else "fail",
+                   "missing": missing_provenance})
+
     nums = [s["n"] for s in st["steps"]]
     mono = nums == sorted(nums)
     dups = sorted({n for n in nums if nums.count(n) > 1})
@@ -58,10 +66,13 @@ def main():
     checks.append({"check": "loop_consistency", "status": "pass", "loops": loops,
                    "note": "loop edges rerouted on the right side"})
     declared_parallel = st.get("parallel_groups") or []
-    parallel_ok = not declared_parallel or (layout.get("parallel_layout") and layout.get("parallel_groups"))
+    parallel_applicable = layout.get("mode") == "flow"
+    parallel_ok = (not parallel_applicable) or not declared_parallel or \
+        (layout.get("parallel_layout") and layout.get("parallel_groups"))
     checks.append({"check": "parallel_layout", "status": "pass" if parallel_ok else "fail",
                    "groups": layout.get("parallel_groups", []),
-                   "note": "declared step groups share the same row; intra-step simultaneous inputs are not invented as separate steps"})
+                   "note": "not applicable to apparatus/route mode" if not parallel_applicable else
+                           "declared step groups share the same row; intra-step simultaneous inputs are not invented as separate steps"})
 
     term = st["structure_hints"].get("terminal")
     checks.append({"check": "terminal_present", "status": "pass" if term else "warn",

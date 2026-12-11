@@ -40,6 +40,21 @@ def direction_of(text):
             return "forward"
     return "unspecified"
 
+
+def clean_endpoint(value, side):
+    value = value.strip(" ，。,:：的由从")
+    value = re.sub(r"^(?:同时|然后|随后|并且)", "", value)
+    if side == "from" and "由" in value:
+        value = value.rsplit("由", 1)[1]
+    if side == "to":
+        marker = re.search(r"(?:流入|进入|通入|回流至|流向|通向)([^，。；;]*)$", value)
+        if marker:
+            value = marker.group(1)
+    value = re.sub(r"(?:输送|泵送|推动|携带)$", "", value)
+    value = re.sub(r"(?:冷却|加热|过滤|处理)后$", "", value)
+    return value.strip(" ，。,:：")
+
+
 def read_material(path):
     if path.lower().endswith(".pdf"):
         try:
@@ -96,17 +111,42 @@ def main():
                           "source": {"file": m["name"], "span": [mm.start(), mm.end()]}})
         # connections
         for mm in CONNECT_PAT.finditer(text):
-            fa, verb, fb = mm.group(1).strip(" ，。,:：的由从"), mm.group(2), mm.group(3).strip(" ，。,:：")
+            raw_fa, verb, raw_fb = mm.group(1), mm.group(2), mm.group(3)
             src = {"file": m["name"], "span": [mm.start(), mm.end()]}
+            if verb == "经" and re.search(r"(?:流入|进入|通入)", raw_fb):
+                middle_raw, target_raw = re.split(r"(?:流入|进入|通入)", raw_fb, maxsplit=1)
+                middle = clean_endpoint(middle_raw, "from")
+                target = clean_endpoint(target_raw, "to")
+                source = clean_endpoint(raw_fa, "from")
+                if source and middle:
+                    part(source, src); part(middle, src)
+                    edges.append({"from": source, "to": middle, "kind": "pipe",
+                                  "direction": "forward", "verb": "经", "inferred": False, "source": src})
+                if middle and target:
+                    part(middle, src); part(target, src)
+                    edges.append({"from": middle, "to": target, "kind": "pipe",
+                                  "direction": "forward", "verb": "流入", "inferred": False, "source": src})
+                continue
+            fa = clean_endpoint(raw_fa, "from")
+            fb = clean_endpoint(raw_fb, "to")
+            if not fa or not fb:
+                continue
             part(fa, src); part(fb, src)
             edges.append({"from": fa, "to": fb, "kind": "pipe",
                           "direction": direction_of(mm.group(0)),
                           "verb": verb, "inferred": False, "source": src})
         # sequential step edges in appearance order
         for s1, s2 in zip(steps, steps[1:]):
+            first_source, second_source = s1.get("source", {}), s2.get("source", {})
+            if first_source.get("file") == second_source.get("file") and \
+                    isinstance(first_source.get("span"), list) and isinstance(second_source.get("span"), list):
+                sequence_source = {"file": second_source.get("file"),
+                                   "span": [first_source["span"][0], second_source["span"][1]]}
+            else:
+                sequence_source = second_source or first_source
             edges.append({"from": f"step{s1['n']}", "to": f"step{s2['n']}", "kind": "sequence",
-                          "direction": "forward", "verb": "然后/顺序",
-                          "inferred": False, "source": {"file": "appearance-order"}})
+                          "direction": "forward", "verb": "然后/顺序", "inferred": False,
+                          "source": sequence_source})
         # parallel / loop keywords for structure annotation
         parallel = bool(re.search(r"同时|并行|meanwhile|in parallel", text, re.I))
         loop = bool(re.search(r"回流|循环|重复|repeat|recycle", text, re.I))
