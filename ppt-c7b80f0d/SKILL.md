@@ -25,10 +25,12 @@ python3 "$SKILL_DIR/scripts/extract_story.py" /app/work --materials /input
 
 复核 `/app/work/deck_spec.json`，不是直接渲染自动候选：
 
-- 一页一个主张，按“问题→方法→关键证据→结论/限制”重排，不按论文段落切页。满足 `requested_slide_count`，保留受众与时长；4页任务优先合并“问题+方法”和“结论+限制”，不得丢掉限制条件。
-- 每页 1–5 个短要点，数字、单位、图表编号和条件与原文一致。每页 `evidence[]` 必须有 `file/span`；图像在 `image.path` 指向材料中的真实 PNG/JPEG，`image.caption` 若存在会随图注渲染并参与溢出检查；PDF/矢量图先用 `extract_figures.py` 定位并渲染，禁止占位图或编造曲线。若任务指定 Figure/Fig，必须绑定同编号真实图像；找不到时以 partial 收尾。
-- `notes` 写过渡、强调点和补充证据，不得复制页面要点。无法确定的内容写入不确定性，不伪造来源。
-- `template` 填实际 `.pptx`。复核后设 `reviewed=true`，记录 `change_records`。
+- 一页一个主张，按“问题→方法→关键证据→结论/限制”重排，不按论文段落切页。满足 `requested_slide_count`，保留受众与时长；方法按实验顺序，结果页不借结论句或无关正文填充。4页任务合并“问题+方法”和“结论+限制”时，两个组成角色各有来源证据，限制不得由结论冒充。
+- 自动候选等长清空Markdown/PDF纯文本章节标题，从首个正文章节取句，排除 `References`/`参考文献`。常规章节标签优先决定角色，摘要等混合区间才依赖句内线索；PDF换行不直接当作句号，图内坐标词不能冒充科学主张。中文章节、标题、方法和结果主题及备注随实际证据语言生成。独立图注只用于定位或缺正文引用时的后备，不自动构成新的结果页。长句不自动删除含数值的从句或不含数值的实验/限定步骤，实质性压缩须连同原文 quote 复核。
+- 每页 1–5 个短要点，数字、单位、图表编号和条件与原文一致，不以悬置数字或删除限定条件换取短句。每页 `evidence[]` 必须有 `file/span/quote` 和可用的来源 `role`；图像在 `image.path` 指向材料中的真实 PNG/JPEG，`image.caption` 若存在会随图注渲染并参与溢出检查；PDF/矢量图先用 `extract_figures.py` 定位并渲染，禁止占位图或编造曲线。若任务指定 Figure/Fig，必须绑定同编号真实图像且图号与本页标题、要点或图注相符，不能附在无关证据后；找不到图像或对应参考句时以 partial 收尾。
+- 科学quote必须回读到 `source_texts.jsonl` 缓存或当前抽取文本中同一 `file/span` 区间。缓存带材料SHA-256；来源解析后变更、不可读、区间越界或与quote不符均须失败。标题和纲要另行处理，旧规格缺quote仍保留警告，不能以此伪造严格校验通过。PDF图注续行和图前空白仅产生裁剪候选，须实际打开确认没有混入正文，且刻度、坐标、数据标签完整。
+- `notes` 写过渡、强调点和补充证据，不得复制其他页或本页要点，也不得把限制写成结论。无法确定的内容写入不确定性，不伪造来源。
+- `template` 填实际 `.pptx`。任何 `needs_review` 未解决时不得设 `reviewed=true`；完成角色、数字、限制与图表复核后才设 `reviewed=true`，记录 `change_records`。
 
 ```bash
 python3 "$SKILL_DIR/scripts/build_deck.py" /app/work --materials /input --out /app/output/presentation.pptx
@@ -36,7 +38,7 @@ python3 "$SKILL_DIR/scripts/render_deck.py" /app/output/presentation.pptx --slid
 python3 "$SKILL_DIR/scripts/validate_deck.py" /app/work /app/output --materials /input
 ```
 
-生成器直接写 Open XML，保留模板的 `slideMasters/slideLayouts/theme`，替换幻灯片与备注页；模板原本没有 notesMaster 时，使用 `resources/notes_master.txt` 和独立 theme 补齐。重复渲染前会清理旧 PNG，避免误用历史预览。打开逐页 PNG 检查溢出、裁图、字体、图表编号和模板，再在 `render_report.json` 将 `visual_review` 改为实际检查记录并重跑 validate。
+生成器直接写 Open XML，保留模板的 `slideMasters/slideLayouts/theme`，替换幻灯片与备注页；模板原本没有 notesMaster 时，使用 `resources/notes_master.txt` 和独立 theme 补齐；已有 theme2 声明时复用同一 Override，禁止重复 PartName。`editable_pptx` 检查重复ZIP部件、重复Content_Types声明、重复关系ID和缺失内部目标。中文段落使用 `zh-CN` 语言标记和悬挂标点，仍须以真实PowerPoint打开与逐页PNG目检为准。重复渲染前会清理旧 PNG，避免误用历史预览。打开逐页 PNG 检查溢出、裁图、字体、图表编号和模板，再在 `render_report.json` 将 `visual_review` 改为实际检查记录并重跑 validate。
 
 ```bash
 python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output

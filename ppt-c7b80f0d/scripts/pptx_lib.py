@@ -257,15 +257,19 @@ def _para(text, size, bold=False, align=None, bullet=True):
     """One paragraph. `size` is in points and is written as hundredths (sz)."""
     sz = max(100, int(round(float(size) * 100)))
     ppr = ""
-    if align or not bullet:
+    has_cjk = any("\u4e00" <= ch <= "\u9fff" for ch in text)
+    if align or not bullet or has_cjk:
         attrs = []
         if align:
             attrs.append('algn="%s"' % align)
         if not bullet:
             attrs.append('marL="0" indent="0"')
-        ppr = "<a:pPr %s><a:buNone/></a:pPr>" % " ".join(attrs) if attrs else ""
-    run = '<a:r><a:rPr lang="en-US" sz="%d" b="%d"/><a:t>%s</a:t></a:r>' % (sz, 1 if bold else 0, esc(text))
-    return '<a:p>%s%s<a:endParaRPr lang="en-US" sz="%d"/></a:p>' % (ppr, run, sz)
+        if has_cjk:
+            attrs.append('hangingPunct="1"')
+        ppr = "<a:pPr %s>%s</a:pPr>" % (" ".join(attrs), "<a:buNone/>" if align or not bullet else "")
+    language = "zh-CN" if has_cjk else "en-US"
+    run = '<a:r><a:rPr lang="%s" sz="%d" b="%d"/><a:t>%s</a:t></a:r>' % (language, sz, 1 if bold else 0, esc(text))
+    return '<a:p>%s%s<a:endParaRPr lang="%s" sz="%d"/></a:p>' % (ppr, run, language, sz)
 
 
 def _body(paragraphs, size, box, ph_type="body", ph_idx="0", align=None, bullet=True, bold=False,
@@ -445,6 +449,18 @@ def relationships(items):
         '<Relationship Id="%s" Type="%s" Target="%s"/>' % (esc(i), esc(t), esc(target)) for i, t, target in items) + "</Relationships>")
 
 
+def set_content_override(root, part_name, content_type):
+    """Keep exactly one manifest override for each physical package part."""
+    matches = [item for item in root if item.get("PartName") == part_name]
+    node = matches[0] if matches else ET.Element("{%s}Override" % CT)
+    node.set("PartName", part_name)
+    node.set("ContentType", content_type)
+    for duplicate in matches[1:]:
+        root.remove(duplicate)
+    if not matches:
+        root.append(node)
+
+
 def image_box(path, region):
     """Fit the image inside a region while preserving aspect ratio."""
     x, y, w, h = region
@@ -525,12 +541,10 @@ def build(template, spec, out, materials):
         entries["ppt/notesMasters/_rels/notesMaster1.xml.rels"] = relationships(
             [("rId1", R + "/theme", "../theme/theme2.xml")]).encode("utf-8")
         entries["ppt/theme/theme2.xml"] = entries["ppt/theme/theme1.xml"]
-        ET.SubElement(overrides, "{%s}Override" % CT,
-                      {"PartName": "/ppt/notesMasters/notesMaster1.xml",
-                       "ContentType": "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml"})
-        ET.SubElement(overrides, "{%s}Override" % CT,
-                      {"PartName": "/ppt/theme/theme2.xml",
-                       "ContentType": "application/vnd.openxmlformats-officedocument.theme+xml"})
+        set_content_override(overrides, "/ppt/notesMasters/notesMaster1.xml",
+                             "application/vnd.openxmlformats-officedocument.presentationml.notesMaster+xml")
+        set_content_override(overrides, "/ppt/theme/theme2.xml",
+                             "application/vnd.openxmlformats-officedocument.theme+xml")
 
     report_slides = []
     for index, slide in enumerate(spec.get("slides", []), 1):
@@ -573,7 +587,7 @@ def build(template, spec, out, materials):
             ("rId1", R + "/notesMaster", notes_target), ("rId2", REL_SLIDE, "../slides/slide%d.xml" % index)]).encode("utf-8")
         for part, content in (("ppt/slides/slide%d.xml" % index, "application/vnd.openxmlformats-officedocument.presentationml.slide+xml"),
                               ("ppt/notesSlides/notesSlide%d.xml" % index, "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml")):
-            ET.SubElement(overrides, "{%s}Override" % CT, {"PartName": "/" + part, "ContentType": content})
+            set_content_override(overrides, "/" + part, content)
         info = {"number": index, "role": slide.get("role"), "layout": layout["name"],
                 "bullets": len(slide.get("bullets") or []), "image": bool(image_rel),
                 "font_pt": (fit_info.get("body") or {}).get("pt"), "fit": fit_info}

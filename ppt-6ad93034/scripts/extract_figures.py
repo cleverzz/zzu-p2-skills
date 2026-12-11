@@ -86,6 +86,27 @@ def crop(pdf, page, box, out_path):
     return (candidate if os.path.isfile(candidate) else None), None
 
 
+def figure_top(page, caption_index):
+    """Exclude preceding body paragraphs when a clear text/figure gap exists."""
+    caption = page["lines"][caption_index]
+    for cursor in range(caption_index - 1, 0, -1):
+        previous, following = page["lines"][cursor - 1], page["lines"][cursor]
+        gap = following["y0"] - previous["y1"]
+        words = re.findall(r"[A-Za-z]{2,}", previous["text"])
+        prose_boundary = len(words) >= 5 and sum(len(word) for word in words) >= 20
+        if gap >= 24.0 and prose_boundary:
+            top = min(caption["y0"] - 16.0, previous["y1"] + 6.0)
+            return max(0.0, top), "text-gap"
+    top = 0.0
+    for previous in reversed(page["lines"][:caption_index]):
+        if previous["y1"] < caption["y0"] - 6:
+            top = previous["y1"]
+            break
+    if caption["y0"] - top < 70:
+        top = max(0.0, caption["y0"] - min(page["height"] * 0.55, 420))
+    return top, "text-fallback"
+
+
 def find_captions(pages):
     found = []
     for number, page in enumerate(pages, 1):
@@ -97,15 +118,22 @@ def find_captions(pages):
                 continue
             kind = "Figure" if match.group(1).lower().startswith(("fig", "图")) else "Table"
             label = canonical_label(kind, match.group(2))
-            top = 0.0
-            for previous in reversed(page["lines"][:index]):
-                if previous["y1"] < line["y0"] - 6:
-                    top = previous["y1"]
+            caption_text = line["text"]
+            previous_line = line
+            continuation_count = 0
+            for continuation in page["lines"][index + 1:index + 3]:
+                if CAPTION.match(continuation["text"]):
                     break
-            if line["y0"] - top < 70:
-                top = max(0.0, line["y0"] - min(page["height"] * 0.55, 420))
-            found.append({"label": label, "caption": line["text"][:300], "page": number,
-                          "page_label": "p.%d" % number,
+                leading = continuation["y0"] - previous_line["y0"]
+                if not 0 < leading <= 20 or abs(continuation["x0"] - line["x0"]) > 8:
+                    break
+                caption_text += " " + continuation["text"]
+                previous_line = continuation
+                continuation_count += 1
+            top, bbox_method = figure_top(page, index)
+            found.append({"label": label, "caption": caption_text[:500], "caption_lines": 1 + continuation_count,
+                          "page": number,
+                          "page_label": "p.%d" % number, "bbox_method": bbox_method,
                           "bbox_pt": [round(0.0, 1), round(top, 1), round(page["width"], 1), round(line["y0"] - 2, 1)]})
     return found
 

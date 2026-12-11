@@ -6,8 +6,8 @@
 
 ## 好作品
 
-`academic-deck-studio` 以页级 `deck_spec` 组织主张、证据、真实图像和独立备注，用 Open XML 保留实际模板母版/布局/主题。先从 PDF/材料定位并渲染真实图表，再按准确页数合并主线页面；局部编辑按 slide/shape 精确执行并保留原稿；逐 shape/备注 diff 检测非预期修改，真实 PowerPoint/LibreOffice 渲染检查版面。
+`academic-deck-studio` 以页级 `deck_spec` 组织主张、证据、真实图像和独立备注，用 Open XML 保留实际模板母版/布局/主题。候选区分中英文正式章节与摘要，保留原始字符区间；独立图注不替代新结果，长句不自动删除数值或实验步骤。PDF图注续行与图前空白共同辅助裁剪，仍需逐图目检。`source_texts.jsonl` 及材料SHA-256支持按 `file/span/quote` 回读科学证据；生成模式检查重复Content_Types声明和内部关系目标。局部编辑按 slide/shape 精确执行并保留原稿，逐 shape/备注 diff 检测非预期修改。
 
 ## 好效果
 
-本地以真实 PowerPoint 完成整稿生成及连续两轮源保留编辑，验证页数/备注/证据/模板一致、非预期页面为零、最终 PPTX 可打开并导出 PDF/PNG。未虚构基础 Agent 对照分数，正式增益由平台固定案例评测。
+当前候选通过实际PDF的6页英文夹具及6页/4页中文夹具，均为 `n_fail=0/n_warn=0/status=complete`：涵盖PDF抽图、原文证据区间、中文章节边界、长条件句、复合角色及逐页实渲。无notesMaster且已有theme2声明的模板也完成4页 `0/0/complete`，重复声明旧包被明确拒绝。既有PPTX局部编辑仅改指定shape、无非预期改动，旧规格保留1个缺quote警告。伪造quote区间与解析后变更来源均被对应检查拒绝。未虚构基础 Agent 对照分数，正式增益由平台固定案例评测；本地通过不构成90分保证。
