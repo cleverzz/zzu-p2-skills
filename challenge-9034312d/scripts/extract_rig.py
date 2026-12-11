@@ -12,9 +12,14 @@ stated are NOT created (optionally marked inferred by caller).
 """
 import argparse, json, os, re, subprocess, sys
 
+from apparatus_lib import extract_apparatus, extract_part_parameters, kind_of, normalize_part_ids
+
 LEX = os.path.join(os.path.dirname(__file__), "..", "resources", "rig_lexicon.json")
 
-STEP_PAT = re.compile(r"(?:步骤|step|Stage|阶段)?\s*(\d{1,2})\s*[.:：、]?\s*([^\n。；;]{4,80})", re.I)
+STEP_PAT = re.compile(
+    r"(?:(?:步骤|step|Stage|阶段)\s*(?P<marked>\d{1,2})\s*[.:：、]?\s*|"
+    r"^[ \t]*(?P<lined>\d{1,2})\s*[.:：、]\s*)(?P<text>[^\n。；;]{4,80})",
+    re.I | re.M)
 PHASE_PAT = re.compile(r"(?:阶段|Phase|Stage)\s*(\d{1,2})\s*[.:：、]?\s*([^\n。；;]{2,80})", re.I)
 CONNECT_PAT = re.compile(
     r"([A-Za-z0-9\u4e00-\u9fff][\w\u4e00-\u9fff./-]{0,29}?)\s*"
@@ -80,25 +85,86 @@ def read_material(path):
         return ""
 
 
+def normalized_figure_id(value):
+    match = re.search(r"(?:figure|fig\.?|图)\s*0*(\d+)([A-Za-z]?)", str(value or ""), re.I)
+    return str(int(match.group(1))) + match.group(2).lower() if match else None
+
+
+def scoped_materials(summary):
+    """Keep documentary evidence but exclude non-target figure artifacts.
+
+    A paper PDF may describe the target figure and remains eligible. Binary images,
+    editable SVG sources and Office files are not decoded as scientific prose.
+    """
+    target = normalized_figure_id(summary.get("target_figure"))
+    included, audit = [], []
+    supported = (".pdf", ".md", ".txt", ".csv", ".tsv", ".json")
+    for material in summary.get("materials", []):
+        name = material.get("name", "")
+        ext = os.path.splitext(name)[1].lower()
+        figure_id = normalized_figure_id(os.path.splitext(os.path.basename(name))[0])
+        if target and figure_id and figure_id != target:
+            audit.append({"name": name, "included": False,
+                          "reason": "non-target figure artifact", "figure_id": figure_id})
+            continue
+        if ext not in supported:
+            audit.append({"name": name, "included": False,
+                          "reason": "not a supported prose/data source for extraction"})
+            continue
+        item = dict(material)
+        item["scope_role"] = "target_figure_source" if target and figure_id == target else "documentary_evidence"
+        included.append(item)
+        audit.append({"name": name, "included": True, "role": item["scope_role"],
+                      "figure_id": figure_id})
+    return included, {"target_figure": summary.get("target_figure"),
+                      "normalized_target": target, "materials": audit}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("workdir"); ap.add_argument("--materials", default="/input")
     a = ap.parse_args()
     lex = json.load(open(LEX, encoding="utf-8"))
     summary = json.load(open(os.path.join(a.workdir, "case_summary.json"), encoding="utf-8"))
+    materials, material_scope = scoped_materials(summary)
 
-    parts, steps, phases, edges, seen = [], [], [], [], set()
-    def part(name, src, kind="unit"):
-        key = name.strip().lower()
-        if not key or key in seen or len(name.strip()) < 1 or len(name.strip()) > 32:
-            return
-        seen.add(key)
-        parts.append({"id": f"p{len(parts)}", "name": name.strip(), "kind": kind, "source": src})
+    parts, steps, phases, edges, insets = [], [], [], [], []
+    apparatus_ambiguities = []
+    seen = {}
+    def part(name, src, kind=None):
+        name = name.strip()
+        key = name.casefold()
+        if not key or len(name) < 1 or len(name) > 48:
+            return None
+        if key in seen:
+            existing = seen[key]
+            if kind and existing.get("kind") in (None, "unit"):
+                existing["kind"] = kind
+            return existing
+        item = {"id": f"p{len(parts)}", "name": name,
+                "kind": kind or kind_of(name, lex), "source": src, "ports": [], "parameters": []}
+        seen[key] = item
+        parts.append(item)
+        return item
 
-    for m in summary["materials"]:
+    for m in materials:
         text = read_material(m["path"])
         if not text:
             continue
+        # Apparatus inventories, explicit port-to-port connections and source-backed
+        # inset requests are candidates only; the Agent must review them.
+        apparatus = extract_apparatus(text, m["name"], lex)
+        for candidate in apparatus["parts"]:
+            target_part = part(candidate["name"], candidate["source"], candidate.get("kind"))
+            if target_part is None:
+                continue
+            for candidate_port in candidate.get("ports", []):
+                if not any(p.get("name", "").casefold() == candidate_port.get("name", "").casefold()
+                           for p in target_part["ports"]):
+                    target_part["ports"].append(dict(candidate_port))
+        edges.extend(apparatus["edges"])
+        insets.extend(apparatus["insets"])
+        apparatus_ambiguities.extend(apparatus["ambiguities"])
         # phases (technical routes; agent adds only source-backed methods/milestones)
         for mm in PHASE_PAT.finditer(text):
             number = int(mm.group(1))
@@ -107,10 +173,15 @@ def main():
                            "source": {"file": m["name"], "span": [mm.start(), mm.end()]}})
         # steps (order = appearance order)
         for mm in STEP_PAT.finditer(text):
-            steps.append({"n": int(mm.group(1)), "text": mm.group(2).strip(),
+            steps.append({"n": int(mm.group("marked") or mm.group("lined")),
+                          "text": mm.group("text").strip(),
                           "source": {"file": m["name"], "span": [mm.start(), mm.end()]}})
-        # connections
+        # connections; port-aware matches above own their full spans and must not
+        # be emitted again as long, unnormalised endpoint names.
         for mm in CONNECT_PAT.finditer(text):
+            if any(mm.start() < end and mm.end() > start
+                   for start, end in apparatus["connection_spans"]):
+                continue
             raw_fa, verb, raw_fb = mm.group(1), mm.group(2), mm.group(3)
             src = {"file": m["name"], "span": [mm.start(), mm.end()]}
             if verb == "经" and re.search(r"(?:流入|进入|通入)", raw_fb):
@@ -135,6 +206,10 @@ def main():
             edges.append({"from": fa, "to": fb, "kind": "pipe",
                           "direction": direction_of(mm.group(0)),
                           "verb": verb, "inferred": False, "source": src})
+        for assignment in extract_part_parameters(text, m["name"], parts):
+            target = seen.get(assignment["part"].casefold())
+            if target is not None:
+                target["parameters"].append(assignment["parameter"])
         # sequential step edges in appearance order
         for s1, s2 in zip(steps, steps[1:]):
             first_source, second_source = s1.get("source", {}), s2.get("source", {})
@@ -155,11 +230,14 @@ def main():
     # dedupe edges
     uniq, es = set(), []
     for e in edges:
-        k = (e["from"], e["to"], e["kind"])
+        k = (e["from"], e["to"], e["kind"], e.get("from_port"), e.get("to_port"))
         if k not in uniq:
             uniq.add(k); es.append(e)
 
-    out = {"case_id": summary["case_id"], "parts": parts, "steps": steps, "phases": phases, "edges": es,
+    normalize_part_ids(parts)
+    out = {"case_id": summary["case_id"], "parts": parts, "steps": steps, "phases": phases,
+           "edges": es, "insets": insets, "apparatus_ambiguities": apparatus_ambiguities,
+           "material_scope": material_scope,
            "parallel_groups": [], "reviewed": False, "change_records": [],
            "structure_hints": {"parallel": parallel if 'parallel' in dir() else False,
                                "loop": loop if 'loop' in dir() else False,

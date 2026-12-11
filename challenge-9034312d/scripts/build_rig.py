@@ -5,13 +5,15 @@ Modes:
   flow:     numbered steps as boxes in appearance order; sequence edges; loop
             edges (back direction or to earlier step) routed on the right;
             terminal node when hints.terminal
-  apparatus: parts as boxes; connection edges with direction arrows; no
-            inferred edges drawn (they are listed in validation instead)
+  apparatus: delegated to apparatus_lib; distinct instances, explicit port anchors,
+             source-backed insets, and no arrows for unspecified directions
   route:    phases/steps as horizontal swimlane with milestone diamonds
 Every element carries a <!-- src --> comment; real <text>; grouped <g>.
 Also writes rig_layout.json (structure audit: order, loops, dangling).
 """
 import argparse, html, json, os, sys, textwrap
+
+from apparatus_lib import render_apparatus
 
 def esc(s): return html.escape(str(s), quote=True)
 
@@ -29,9 +31,11 @@ def main():
     mode = a.mode
     if mode is None:
         mode = "flow" if st["steps"] else "apparatus"
+    if mode == "apparatus":
+        render_apparatus(st, a.outdir, a.title)
+        return
 
     W, H, GX, GY = 230, 76, 90, 105
-    parts = {p["name"]: p for p in st["parts"]}
     route_phases = []
     if mode == "route":
         raw_phases = st.get("phases") or [
@@ -138,13 +142,6 @@ def main():
                 loop_edges.append(e)
             else:
                 normal_edges.append(e)
-    elif mode == "apparatus":
-        names = list(parts.keys())
-        for i, nm in enumerate(names):
-            pos[nm] = ((i % 3) * W - W, (i // 3) * GY + 70)
-        normal_edges = [e for e in conn_edges if e["from"] in parts and e["to"] in parts]
-        loop_edges = [e for e in normal_edges if e.get("direction") == "back"]
-        normal_edges = [e for e in normal_edges if e.get("direction") != "back"]
     else:
         count = len(route_phases)
         for i, phase in enumerate(route_phases):
@@ -201,9 +198,6 @@ def main():
     if mode == "flow":
         text_of = {nm: label for nm, label, _ in node_names}
         src_of = {nm: src for nm, _, src in node_names}
-    elif mode == "apparatus":
-        text_of = {nm: p["name"] for nm, p in parts.items()}
-        src_of = {nm: p.get("source", {}) for nm, p in parts.items()}
     else:
         text_of = {p["id"]: p["name"] for p in route_phases}
         src_of = {p["id"]: p.get("source", {}) for p in route_phases}
