@@ -56,7 +56,7 @@ python3 "$SKILL_DIR/scripts/validate_diagram.py" /app/work /app/output
 python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 ```
 
-布局按前向边拓扑分层；只有关闭已有路径的一条边作为反馈边外侧绕行，不能把整个环的每条边都标成反馈。明确区室使用分区通道，未知区室不默认胞质。跨区室边优先直连，只有会穿过无关节点时才比较外侧正交通道；仅作为转运终点的区室不强制把其他实体拆成分区列。`--preset auto` 依次检查单栏、双栏的实际缩放字号和线宽并选择首个合规预设；任务明确指定期刊/栏宽时必须改用指定预设，不得用 auto 覆盖。最后打开 PNG/PDF 预览，检查箭头、文字、遮挡、跨区室连线与图例；`validation.json` 有 fail 时修复，或将最终状态如实降为 partial。
+布局按前向边拓扑分层；只有关闭已有路径的一条边作为反馈边外侧绕行，不能把整个环的每条边都标成反馈。明确区室使用分区通道，未知区室不默认胞质。跨区室边优先直连，只有会穿过无关节点时才比较外侧正交通道；仅作为转运终点的区室不强制把其他实体拆成分区列。`--preset auto` 依次检查85/174/300 mm的实际缩放字号和线宽并选择首个合规预设；任务明确指定期刊/栏宽时必须改用指定预设，不得用 auto 覆盖。最后打开 PNG/PDF 预览，检查箭头、文字、遮挡、跨区室连线与图例；`validation.json` 有 fail 时修复，或将最终状态如实降为 partial。
 
 ## 源保留编辑既有 SVG
 
@@ -89,13 +89,13 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 - `pathway.svg`：真实 `<text>/<tspan>`，按 compartments/edges/nodes/legend 和每个实体/关系分组，关键图元带来源注释。
 - `pathway.png`、`pathway.pdf`：实际渲染的预览与导出件；PNG 记录尺寸、DPI 和 RGB，PDF 区分矢量与位图后备。
 - `entities_relations.json`、`provenance.json`：实体类型、方向、区室、数值、来源、版本、复核和修改记录。
-- `pathway_layout.json`、`pathway.export_report.json`、`validation.json`：布局、未解析关系、节点边界一致性、图例边界、直线/曲线/反馈路径交叉与穿节点、修饰徽标位置、导出参数及逐项检查。
+- `pathway_layout.json`、`pathway.export_report.json`、`validation.json`：布局、未解析关系、节点边界一致性、图例边界、直线/曲线/反馈路径交叉与穿节点、修饰徽标位置、导出参数及逐项检查。`source_anchor_integrity` 对选中实体/别名、关系证据、区室、data_values 和 data_encoding 执行实际材料 `file/span` 回读，并核对来源 SHA-256；缺来源、quote不在区间、数值缺失或材料解析后变更均为 fail。源编辑另有 `edit_source_anchor_integrity`，替换文本必须出现在所引任务/材料区间。
 - `result.json`：包含 `case_id`、真实 `status`、`main_result`、`editable_source`、`exports`、`mapping`、`sources`、`uncertainty`、`change_records`，以及原 `output_contract` 的全部顶层字段。路径填实际文件名；空图、缺复核、缺导出不得标 complete。
 
 ## 依赖、异常与限制
 
-核心脚本仅需 Python 3 标准库。PDF 文本提取使用 `pdftotext`，后备 `pypdf/PyPDF2`；SVG 渲染优先 `cairosvg`、`rsvg-convert` 或 Inkscape，PNG 可用 ImageMagick。ImageMagick 的 PDF 后备是位图并标 `vector_verified=false`。工具不可用时保留 SVG 并如实报告失败，不声称已嵌入字体或完成视觉检查。
+核心脚本仅需 Python 3 标准库。PDF 文本提取使用 `pdftotext`，后备 `pypdf/PyPDF2`；SVG 渲染优先 `cairosvg`、`rsvg-convert` 或 Inkscape，PNG 可用 ImageMagick。PDF 还可用无头 Chromium（Edge/Chrome，可用 `SKILL_BROWSER` 指定）输出矢量、字体内嵌的页面，并检查 `/FontFile*`、内嵌位图、文本可选择、MediaBox 和 A4 正文高度；原 SVG 未声明字体时仅在导出临时 HTML 补默认字体栈，不改可编辑源文件。ImageMagick 的 PDF 后备是位图并标 `vector_verified=false`。工具不可用时保留 SVG 并如实报告失败，不声称已嵌入字体或完成视觉检查。
 
 材料缺失、不可读、目标范围不明、实体歧义、来源冲突和数据矛盾分别记录；未知关系或区室不猜。图元过多时按任务的自然机制拆面板，不缩小到不可读。复杂三维结构只降级为有证据的二维关系，不虚构空间位置。
 
-`resources/bio_lexicon.json` 只负责候选识别；`journal_presets.json` 定义通用 85/174 mm 及 Nature 89/183 mm、Cell 85 mm、Science 58 mm 输出预设，任务点名期刊时选择同名预设，不用 auto 覆盖。PDF 使用真实毫米页面并核对 MediaBox。最小输入、复核示例和示意输出见 `resources/example_minimal.md`；三个通路结构自测题集见 `resources/case_gallery.md`；交付前逐项核对 `resources/checklist.md`；方法改进与创新边界见 `resources/method_notes.md`。均为示例与规范，不是正式案例答案。
+`resources/bio_lexicon.json` 只负责候选识别；`journal_presets.json` 定义通用 85/174/300 mm 及 Nature 89/183 mm、Cell 85 mm、Science 58 mm 输出预设，任务点名期刊时选择同名预设，不用 auto 覆盖。PDF 使用真实毫米页面并核对 MediaBox。最小输入、复核示例和示意输出见 `resources/example_minimal.md`；三个通路结构自测题集见 `resources/case_gallery.md`；交付前逐项核对 `resources/checklist.md`；方法改进与创新边界见 `resources/method_notes.md`。均为示例与规范，不是正式案例答案。

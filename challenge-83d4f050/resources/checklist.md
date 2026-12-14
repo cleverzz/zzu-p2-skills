@@ -1,6 +1,6 @@
 # 机制图科学复核清单
 
-交付前逐项核对；任何一项不通过都不得将 `result.json` 标为 complete。与 `validate_diagram.py` 互补：脚本查结构与导出，本清单查生物语义。
+交付前逐项核对；任何一项不通过都不得将 `result.json` 标为 complete。与 `validate_diagram.py` 互补：脚本查来源、结构与导出，本清单查生物语义。
 
 ## 实体与命名（对应结果正确性）
 
@@ -27,6 +27,7 @@
 
 - [ ] SVG 真实 `<text>`，按 compartments/edges/nodes/legend 分组，关键图元带 `<!-- src:file#span -->`。
 - [ ] PNG/PDF 真实导出，PDF MediaBox 物理栏宽与预设一致并区分矢量/位图后备；未指定栏宽时 auto 预设的缩放字号/线宽合规，指定模板时不覆盖任务要求；`provenance.json` 含源 SHA-256。
+- [ ] `source_anchor_integrity=pass`：实体/别名、关系证据、区室与数值均在所引原文区间，材料解析后哈希未变化；不能只凭字段存在或 reviewed=true 通过。
 - [ ] 目检图例文字不越框、膜线不穿区室标题、修饰徽标贴合实际边；布局审计包含曲线和反馈正交路径，不只检查直线。
-- [ ] 编辑类任务：id/文字数/形状数不变，`source_original.svg` 保留，每项操作有来源 span。
+- [ ] 编辑类任务：id/文字数/形状数不变，`source_original.svg` 保留，每项操作有来源 span，替换文本实际出现在该区间。
 - [ ] `validation.json` 无 fail；`result.json` 状态如实，`uncertainty` 列出未解决歧义。

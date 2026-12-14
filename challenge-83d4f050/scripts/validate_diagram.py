@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Independently check biological semantics, provenance, geometry and exports."""
 import argparse
+import hashlib
 import json
 import os
 import re
+
+from extract_bio import read_material
 
 
 def load(path):
@@ -19,12 +22,123 @@ def sourced(item):
     return bool(source.get("file")) and isinstance(source.get("span"), list) and len(source["span"]) == 2
 
 
+def normalized_text(value):
+    text = re.sub(r"\s+", " ", str(value or "")).strip()
+    return re.sub(r"(?<=[A-Za-z])-\s+(?=[a-z])", "-", text)
+
+
+def source_anchor_check(er, summary):
+    """Read actual materials and verify every selected scientific anchor."""
+    documents = {}
+    for material in summary.get("materials") or []:
+        name = material.get("name")
+        path = material.get("path") or ""
+        if not name:
+            continue
+        text, warning = read_material(path)
+        actual_hash = None
+        try:
+            with open(path, "rb") as handle:
+                actual_hash = hashlib.sha256(handle.read()).hexdigest()
+        except OSError:
+            pass
+        documents[name] = {"text": text, "warning": warning, "path": path,
+                           "expected_hash": material.get("sha256"), "actual_hash": actual_hash}
+    for name, key in (("task.md", "task_text"), ("case.json", "case_text")):
+        documents[name] = {"text": summary.get(key) or "", "warning": None,
+                           "expected_hash": None, "actual_hash": None}
+    lexicon = load(os.path.join(os.path.dirname(__file__), "..", "resources", "bio_lexicon.json"))
+    errors, hash_errors, verified = [], [], 0
+
+    def verify(source, labels, kind, item_id, require_all=False):
+        nonlocal verified
+        labels = [str(label) for label in labels if label is not None and str(label).strip()]
+        source = source or {}
+        name = source.get("file")
+        span = source.get("span")
+        document = documents.get(name)
+        if document is None:
+            errors.append({"kind": kind, "item": item_id, "error": "source-not-listed", "file": name})
+            return
+        expected_hash = document.get("expected_hash")
+        actual_hash = document.get("actual_hash")
+        if expected_hash and actual_hash and expected_hash != actual_hash:
+            hash_errors.append(name + ":changed-after-parse")
+        if not document.get("text"):
+            errors.append({"kind": kind, "item": item_id, "error": "source-not-readable",
+                           "file": name, "detail": document.get("warning")})
+            return
+        if not isinstance(span, list) or len(span) != 2 or any(
+                not isinstance(value, int) or isinstance(value, bool) for value in span):
+            errors.append({"kind": kind, "item": item_id, "error": "invalid-span", "file": name})
+            return
+        start, end = span
+        if start < 0 or end < start or end > len(document["text"]):
+            errors.append({"kind": kind, "item": item_id, "error": "span-out-of-range", "file": name})
+            return
+        excerpt = normalized_text(document["text"][start:end])
+        if not excerpt:
+            errors.append({"kind": kind, "item": item_id, "error": "empty-span", "file": name})
+            return
+        if require_all:
+            missing = [label for label in labels if normalized_text(label) not in excerpt]
+            if missing:
+                errors.append({"kind": kind, "item": item_id, "error": "value-not-in-span",
+                               "file": name, "missing": missing})
+                return
+        else:
+            if not any(normalized_text(label) in excerpt for label in labels):
+                errors.append({"kind": kind, "item": item_id, "error": "quote-not-in-span",
+                               "file": name, "labels": labels[:6]})
+                return
+        verified += 1
+
+    selected_entities = [entity for entity in er.get("entities", [])
+                         if entity.get("selected", entity.get("kind") != "unit_value")]
+    for entity in selected_entities:
+        labels = [entity.get("text")] + list(entity.get("aliases") or []) + list(entity.get("case_variants") or [])
+        if entity.get("compartment"):
+            labels += (lexicon.get("compartments") or {}).get(entity["compartment"], [])
+        verify(entity.get("source"), labels, "entity", entity.get("id"))
+        if entity.get("compartment"):
+            compartment = entity["compartment"]
+            words = (lexicon.get("compartments") or {}).get(compartment, [compartment])
+            verify(entity.get("compartment_source"), [entity.get("text")] + words,
+                   "compartment", entity.get("id"))
+    for relation in er.get("relations", []):
+        if not relation.get("selected", True):
+            continue
+        if not relation.get("evidence"):
+            errors.append({"kind": "relation", "item": str(relation.get("from_id")) + "→" + str(relation.get("to_id")),
+                           "error": "missing-evidence"})
+        else:
+            verify(relation.get("source"), [relation.get("evidence")], "relation",
+                   str(relation.get("from_id")) + "→" + str(relation.get("to_id")))
+    for value in er.get("data_values", []):
+        if not value.get("selected"):
+            continue
+        if value.get("evidence"):
+            verify(value.get("source"), [value.get("evidence")], "data_value", value.get("id"))
+        verify(value.get("source"), [value.get("value"), value.get("unit")],
+               "data_value_fields", value.get("id"), require_all=True)
+    encoding = er.get("data_encoding") or {}
+    for entity_id, value in (encoding.get("values") or {}).items():
+        source = (encoding.get("sources") or {}).get(entity_id)
+        verify(source, ["%g" % value if isinstance(value, (int, float)) else value],
+               "data_encoding", entity_id)
+    return {"check": "source_anchor_integrity", "status": "fail" if errors or hash_errors else "pass",
+            "errors": errors[:40], "source_hash_errors": sorted(set(hash_errors)),
+            "verified_anchors": verified,
+            "note": "selected entities, relation evidence, compartments and numeric values must occur inside the actual cited source span; source hashes must not change"}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("workdir")
     ap.add_argument("outdir")
     args = ap.parse_args()
     er = load(os.path.join(args.workdir, "entities_relations.json"))
+    summary = load(os.path.join(args.workdir, "case_summary.json"))
     layout = load(os.path.join(args.outdir, "pathway_layout.json"))
     export = load(os.path.join(args.outdir, "pathway.export_report.json"))
     svg_path = os.path.join(args.outdir, "pathway.svg")
@@ -62,6 +176,12 @@ def main():
     total = len(selected_entities) + len(selected_relations)
     checks.append({"check": "source_coverage", "status": "pass" if total and len(sourced_entities) + len(sourced_relations) == total else "fail",
                    "sourced": len(sourced_entities) + len(sourced_relations), "total": total})
+    checks.append(source_anchor_check(er, summary))
+    instruction_primary_sources = [e["text"] for e in selected_entities
+                                  if (e.get("source") or {}).get("file") in ("task.md", "case.json")]
+    checks.append({"check": "material_primary_source", "status": "fail" if instruction_primary_sources else "pass",
+                   "entities": instruction_primary_sources,
+                   "note": "selected scientific entities must use material evidence as their primary source"})
     ambiguous = [e["text"] for e in selected_entities if e.get("ambiguous") and not e.get("ambiguity_resolved")]
     checks.append({"check": "entity_disambiguation", "status": "pass" if not ambiguous else "fail",
                    "unresolved_gene_protein": ambiguous})

@@ -143,10 +143,14 @@ def main():
             old["selected"] = bool(old.get("selected") or selected)
             old["confidence"] = max(old.get("confidence", 0), confidence)
             if old.get("source") != source:
-                sources = old.get("other_sources") or [old["source"]]
+                previous_source = old.get("source")
+                sources = old.get("other_sources") or [previous_source]
                 if source not in sources:
                     sources.append(source)
                 old["other_sources"] = sources
+                if (previous_source or {}).get("file") in ("task.md", "case.json") and \
+                        source.get("file") not in ("task.md", "case.json"):
+                    old["source"] = source
             if detail != "unspecified" and old.get("kind_detail") == "unspecified":
                 old["kind_detail"] = detail
             elif detail != "unspecified" and old.get("kind_detail") != detail:

@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Validate an evidence-bound source-preserving SVG edit and its real exports."""
 import argparse
+import hashlib
 import json
 import os
 import re
 import xml.etree.ElementTree as ET
+
+from extract_bio import read_material
 
 
 def load(path):
@@ -13,6 +16,58 @@ def load(path):
             return json.load(f)
     except (OSError, ValueError):
         return {}
+
+
+def edit_anchor_check(summary, report):
+    documents = {}
+    for material in summary.get("materials") or []:
+        path = material.get("path") or ""
+        text, warning = read_material(path)
+        actual_hash = None
+        try:
+            with open(path, "rb") as handle:
+                actual_hash = hashlib.sha256(handle.read()).hexdigest()
+        except OSError:
+            pass
+        documents[material.get("name")] = {"text": text, "warning": warning,
+                                           "expected": material.get("sha256"), "actual": actual_hash}
+    documents["task.md"] = {"text": summary.get("task_text") or ""}
+    documents["case.json"] = {"text": summary.get("case_text") or ""}
+    errors, verified = [], 0
+    for index, operation in enumerate(report.get("operations") or []):
+        source = operation.get("source") or {}
+        name, span = source.get("file"), source.get("span")
+        document = documents.get(name)
+        if document is None:
+            errors.append({"operation": index, "error": "source-not-listed", "file": name})
+            continue
+        if document.get("expected") and document.get("actual") and document["expected"] != document["actual"]:
+            errors.append({"operation": index, "error": "source-changed-after-parse", "file": name})
+        if not document.get("text"):
+            errors.append({"operation": index, "error": "source-not-readable", "file": name})
+            continue
+        if not isinstance(span, list) or len(span) != 2 or any(
+                not isinstance(value, int) or isinstance(value, bool) for value in span):
+            errors.append({"operation": index, "error": "invalid-span", "file": name})
+            continue
+        start, end = span
+        if start < 0 or end < start or end > len(document["text"]):
+            errors.append({"operation": index, "error": "span-out-of-range", "file": name})
+            continue
+        excerpt = re.sub(r"\s+", " ", document["text"][start:end]).strip()
+        kind = operation.get("op")
+        detail = operation.get("detail") or {}
+        label = (operation.get("text") or detail.get("new")) if kind in ("set_text", "replace_text") else None
+        if label and re.sub(r"\s+", " ", str(label)).strip() not in excerpt:
+            errors.append({"operation": index, "error": "new-text-not-in-source-span", "file": name})
+            continue
+        if not excerpt:
+            errors.append({"operation": index, "error": "empty-span", "file": name})
+            continue
+        verified += 1
+    return {"check": "edit_source_anchor_integrity", "status": "fail" if errors else "pass",
+            "errors": errors, "verified_operations": verified,
+            "note": "edit spans must be readable and source-stable; replacement labels must occur in the cited task/material span"}
 
 
 def main():
@@ -38,6 +93,7 @@ def main():
                  not isinstance(op.get("source", {}).get("span"), list)]
     checks.append({"check": "edit_source_evidence", "status": "pass" if operations and not unsourced else "fail",
                    "operations": len(operations), "unsourced": unsourced})
+    checks.append(edit_anchor_check(summary, report))
     preservation = report.get("source_preservation", {})
     original_exists = os.path.exists(os.path.join(args.outdir, "source_original.svg"))
     preserved = original_exists and preservation.get("ids_unchanged") and \
