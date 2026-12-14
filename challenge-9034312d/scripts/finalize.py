@@ -51,9 +51,12 @@ def write_mapping(path, er):
                     (step.get("n"), str(step.get("text", "")).replace("|", "/"),
                      source_label(step.get("source"))))
     for phase in er.get("phases", []):
-        rows.append("| %s | 阶段 | %s；方法：%s；里程碑：%s | %s |" %
+        rows.append("| %s | 阶段 | %s；目标：%s；方法：%s；输入：%s；输出：%s；里程碑：%s | %s |" %
                     (phase.get("id"), str(phase.get("name", "")).replace("|", "/"),
+                     str(phase.get("goal") or "—").replace("|", "/"),
                      "; ".join(map(str, phase.get("methods") or [])) or "—",
+                     "; ".join(map(str, phase.get("inputs") or [])) or "—",
+                     "; ".join(map(str, phase.get("outputs") or [])) or "—",
                      "; ".join(map(str, phase.get("milestones") or [])) or "—",
                      source_label(phase.get("source"))))
     for edge in er.get("edges", []):
@@ -160,7 +163,7 @@ def build_caption(er, layout):
     if mode == "apparatus":
         pipes = [e for e in edges if e.get("kind") == "pipe"]
         fittings = [e for e in edges if e.get("kind") == "assembly"]
-        directed = sum(1 for e in pipes if e.get("direction") in ("forward", "back"))
+        directed = sum(1 for e in pipes if e.get("direction") in ("forward", "reverse", "back"))
         params = sum(len(p.get("parameters") or []) for p in parts)
         streams = [p for p in parts if p.get("role") == "material"]
         equipment = len(parts) - len(streams)

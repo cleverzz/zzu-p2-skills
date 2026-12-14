@@ -12,7 +12,9 @@ Checks (validation.json):
 """
 import argparse, json, os, re, time
 
-from extract_rig import read_material
+from extract_rig import read_material, scoped_materials
+from apparatus_lib import (connection_direction, extract_apparatus, extract_parameter_parts,
+                           extract_part_parameters, normalize_key)
 
 STARTED = time.time()
 
@@ -68,7 +70,12 @@ def verbatim_check(st, summary):
     for step in st.get("steps") or []:
         items.append(("step", step.get("text"), step.get("source")))
     for phase in st.get("phases") or []:
-        items.append(("phase", phase.get("goal") or phase.get("name"), phase.get("source")))
+        items.append(("phase", phase.get("name"), phase.get("source")))
+        if phase.get("goal"):
+            items.append(("goal", phase.get("goal"), phase.get("source")))
+        for kind in ("methods", "inputs", "outputs", "milestones"):
+            for value in phase.get(kind) or []:
+                items.append((kind, value, phase.get("source")))
         if phase.get("milestone"):
             items.append(("milestone", phase.get("milestone"), phase.get("source")))
 
@@ -182,6 +189,72 @@ def legend_color_check(svg_path):
     body_colors = {color.lower() for color in re.findall(r'(?:stroke|fill)="(#[0-9a-fA-F]{6})"', body)}
     missing = [color for color in colors if color not in body_colors]
     return {"colors": colors, "missing": missing}
+
+
+def source_coverage_check(st, summary):
+    """Reverse-check source entities and parameters against the reviewed figure."""
+    lexicon = json.load(open(os.path.join(os.path.dirname(__file__), "..", "resources", "rig_lexicon.json"),
+                             encoding="utf-8"))
+    materials, _ = scoped_materials(summary)
+    expected_parts, expected_parameters = [], []
+    for material in materials:
+        text = read_material(material.get("path", ""))
+        if not text.strip():
+            continue
+        apparatus = extract_apparatus(text, material.get("name", ""), lexicon)
+        candidates = list(apparatus.get("parts") or []) + extract_parameter_parts(
+            text, material.get("name", ""), lexicon)
+        expected_parts.extend(candidates)
+        expected_parameters.extend(extract_part_parameters(text, material.get("name", ""), candidates))
+    actual_parts = st.get("parts") or []
+
+    def matching_part(name):
+        key = normalize_key(name)
+        exact = [part for part in actual_parts if normalize_key(part.get("name")) == key]
+        if exact:
+            return exact[0]
+        contained = [part for part in actual_parts
+                     if key and normalize_key(part.get("name")) and
+                     (key in normalize_key(part.get("name")) or normalize_key(part.get("name")) in key)]
+        return contained[0] if len(contained) == 1 else None
+
+    missing_entities = []
+    for candidate in expected_parts:
+        if matching_part(candidate.get("name")) is None:
+            missing_entities.append({"part": candidate.get("name"), "source": candidate.get("source")})
+    missing_parameters = []
+    for assignment in expected_parameters:
+        part = matching_part(assignment.get("part"))
+        parameter = assignment.get("parameter") or {}
+        if part is None:
+            continue
+        expected = (str(parameter.get("name", "")).casefold(), str(parameter.get("value", "")),
+                    str(parameter.get("unit", "")).casefold())
+        actual = [(str(item.get("name", "")).casefold(), str(item.get("value", "")),
+                   str(item.get("unit", "")).casefold()) for item in part.get("parameters") or []]
+        if expected not in actual:
+            missing_parameters.append({"part": part.get("name"), "name": parameter.get("name"),
+                                       "value": parameter.get("value"), "unit": parameter.get("unit"),
+                                       "source": parameter.get("source")})
+    return {"check": "source_entity_parameter_coverage",
+            "status": "fail" if missing_entities or missing_parameters else "pass",
+            "expected_entities": len(expected_parts), "expected_parameters": len(expected_parameters),
+            "missing_entities": missing_entities[:20], "missing_parameters": missing_parameters[:20],
+            "note": "reverse-check explicit source device names and parameter statements, including devices mentioned only by a parameter"}
+
+
+def flow_direction_check(st):
+    errors = []
+    for edge in st.get("edges") or []:
+        if edge.get("kind") != "pipe":
+            continue
+        expected = connection_direction("", edge.get("from_port"), edge.get("to_port"))
+        if expected != "unspecified" and edge.get("direction") != expected:
+            errors.append({"from": edge.get("from"), "to": edge.get("to"),
+                           "from_port": edge.get("from_port"), "to_port": edge.get("to_port"),
+                           "expected": expected, "actual": edge.get("direction")})
+    return {"check": "port_flow_direction", "status": "fail" if errors else "pass", "errors": errors,
+            "note": "an explicit outlet-to-inlet connection must draw forward; inlet-to-outlet uses a reverse arrow"}
 
 
 def main():
@@ -312,6 +385,25 @@ def main():
         route_overflow = layout.get("route_overflow", [])
         checks.append({"check": "route_text", "status": "fail" if route_overflow else "pass",
                        "overflow": route_overflow})
+        field_errors = []
+        for expected_phase in st.get("phases") or []:
+            rendered_phase = next((item for item in phases if item.get("id") == expected_phase.get("id")), None)
+            if rendered_phase is None:
+                field_errors.append({"phase": expected_phase.get("id"), "error": "missing rendered phase"})
+                continue
+            for field in ("goal", "methods", "inputs", "outputs", "milestones"):
+                if (rendered_phase.get(field) or ([] if field != "goal" else "")) != \
+                        (expected_phase.get(field) or ([] if field != "goal" else "")):
+                    field_errors.append({"phase": expected_phase.get("id"), "field": field,
+                                         "error": "field lost during rendering"})
+        checks.append({"check": "route_field_coverage", "status": "fail" if field_errors else "pass",
+                       "errors": field_errors,
+                       "note": "stage goal, methods, inputs, outputs and milestones must survive into the rendered route audit"})
+        basis_errors = [item for item in layout.get("edge_bases") or []
+                        if item.get("basis") not in (None, "stage_listing_order")]
+        checks.append({"check": "route_dependency_basis", "status": "fail" if basis_errors else "pass",
+                       "errors": basis_errors, "edges": layout.get("edge_bases") or [],
+                       "note": "generated adjacent arrows must be labelled as source listing order, not explicit dependencies"})
 
     if layout.get("mode") == "apparatus":
         apparatus_parts = st.get("parts", [])
@@ -379,6 +471,8 @@ def main():
                        "parameters": parameter_count, "rendered": rendered_parameter_count,
                        "errors": parameter_errors,
                        "note": "every displayed numeric value and unit must occur in its cited source span"})
+        checks.append(source_coverage_check(st, summary))
+        checks.append(flow_direction_check(st))
 
         invalid_refs = []
         for edge in st.get("edges", []):

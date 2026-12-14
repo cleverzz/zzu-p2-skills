@@ -306,6 +306,9 @@ def build_route(st, a):
     cjk = has_cjk(" ".join(str(p.get("name", "")) + " ".join(p.get("methods") or []) +
                           " ".join(p.get("milestones") or []) for p in st.get("phases", [])))
     method_prefix = "方法：" if cjk else "Methods: "
+    goal_prefix = "目标：" if cjk else "Goal: "
+    input_prefix = "输入：" if cjk else "Inputs: "
+    output_prefix = "输出：" if cjk else "Outputs: "
     phases = []
     raw = st.get("phases") or [
         {"id": "phase%d" % (i + 1), "name": "阶段 %s" % s["n"], "goal": s["text"],
@@ -320,10 +323,23 @@ def build_route(st, a):
         item["methods"] = [methods] if isinstance(methods, str) else list(methods)
         milestones = item.get("milestones") or ([item["milestone"]] if item.get("milestone") else [])
         item["milestones"] = [milestones] if isinstance(milestones, str) else list(milestones)
+        for field in ("inputs", "outputs"):
+            values = item.get(field) or []
+            item[field] = [values] if isinstance(values, str) else list(values)
         phases.append(item)
 
     BOX_W, GAP = 168, 32
     name_lines = {p["id"]: wrap_units(p["name"], 23) for p in phases}
+    goal_lines = {p["id"]: wrap_units(goal_prefix + p["goal"], 24) if p["goal"] else [] for p in phases}
+    input_lines = {}
+    output_lines = {}
+    for phase in phases:
+        input_lines[phase["id"]] = []
+        output_lines[phase["id"]] = []
+        for value in phase["inputs"]:
+            input_lines[phase["id"]].extend(wrap_units(input_prefix + str(value), 24))
+        for value in phase["outputs"]:
+            output_lines[phase["id"]].extend(wrap_units(output_prefix + str(value), 24))
     method_lines = {}
     for phase in phases:
         lines = []
@@ -336,12 +352,15 @@ def build_route(st, a):
     heights = {}
     for phase in phases:
         name_h = 21 * len(name_lines[phase["id"]])
+        goal_h = 17 * len(goal_lines[phase["id"]]) + (6 if goal_lines[phase["id"]] else 0)
+        io_h = 17 * (len(input_lines[phase["id"]]) + len(output_lines[phase["id"]]))
         method_h = 17 * len(method_lines[phase["id"]]) + (10 if method_lines[phase["id"]] else 0)
         milestone_h = sum(18 * len(lines) for lines in milestone_lines[phase["id"]])
-        height = 22 + name_h + 10 + method_h + (12 + milestone_h if milestone_h else 0) + 18
+        height = 22 + name_h + goal_h + io_h + 10 + method_h + (12 + milestone_h if milestone_h else 0) + 18
         heights[phase["id"]] = height
-        if len(name_lines[phase["id"]]) > 3 or len(method_lines[phase["id"]]) > 10 or \
-                len(milestone_lines[phase["id"]]) > 6:
+        if len(name_lines[phase["id"]]) > 3 or len(goal_lines[phase["id"]]) > 5 or \
+                len(method_lines[phase["id"]]) > 10 or len(milestone_lines[phase["id"]]) > 6 or \
+                len(input_lines[phase["id"]]) + len(output_lines[phase["id"]]) > 10:
             overflow.append({"phase": phase["id"], "columns": len(name_lines[phase["id"]])})
     total_w = len(phases) * BOX_W + max(0, len(phases) - 1) * GAP
     left = -total_w / 2.0
@@ -357,9 +376,9 @@ def build_route(st, a):
     if not edges:
         for left_phase, right_phase in zip(phases, phases[1:]):
             edges.append({"from": left_phase["id"], "to": right_phase["id"], "kind": "depends_on",
-                          "direction": "forward", "verb": "stage order", "inferred": False,
-                          "source": right_phase.get("source", {})})
-    width = int(total_w + 140)
+                          "direction": "forward", "verb": "stage listing order", "inferred": False,
+                          "basis": "stage_listing_order", "source": right_phase.get("source", {})})
+    width = int(max(total_w + 140, 660))
     height = int(max_bottom + 200)
     svg = ['<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%d 0 %d %d" '
            'font-family="Microsoft YaHei, Noto Sans CJK SC, Arial, Helvetica, sans-serif">' %
@@ -407,6 +426,14 @@ def build_route(st, a):
                        (box_left + 12, text_y, esc(line)))
             text_y += 20
         text_y += 4
+        for line in goal_lines[phase["id"]]:
+            svg.append('<text x="%.1f" y="%.1f" font-size="13" fill="#33474f">%s</text>' %
+                       (box_left + 12, text_y, esc(line)))
+            text_y += 17
+        for line in input_lines[phase["id"]] + output_lines[phase["id"]]:
+            svg.append('<text x="%.1f" y="%.1f" font-size="13" fill="#33474f">%s</text>' %
+                       (box_left + 12, text_y, esc(line)))
+            text_y += 17
         for line in method_lines[phase["id"]]:
             svg.append('<text x="%.1f" y="%.1f" font-size="13" fill="#33474f">%s</text>' %
                        (box_left + 12, text_y, esc(line)))
@@ -431,7 +458,10 @@ def build_route(st, a):
     svg.append('<rect x="0" y="0" width="520" height="86" fill="white" stroke="#bbb"/>')
     svg.append('<text x="14" y="20" font-size="13" font-weight="bold">图例 / Legend</text>')
     svg.append('<line x1="14" y1="40" x2="54" y2="40" stroke="#2166ac" stroke-width="2" marker-end="url(#arr)"/>')
-    svg.append('<text x="64" y="44" font-size="13">阶段推进 / source-stated stage progression</text>')
+    listing_order = any(edge.get("basis") == "stage_listing_order" for edge in edges)
+    progression_label = ("阶段顺序按材料列举 / stage order follows the source listing" if listing_order
+                         else "阶段推进 / source-stated stage progression")
+    svg.append('<text x="64" y="44" font-size="13">%s</text>' % esc(progression_label))
     svg.append('<path d="M 20 58 L 26 64 L 20 70 L 14 64 z" fill="#e08214"/>')
     svg.append('<text x="64" y="68" font-size="13">里程碑 / milestone (only when stated in the source)</text>')
     svg.append('</g></svg>')
@@ -444,8 +474,10 @@ def build_route(st, a):
              "positions": {pid: [round(value, 1) for value in pos] for pid, pos in positions.items()},
              "route_layout": "stage_columns_width_aware_text",
              "route_phases": [{"id": p["id"], "name": p["name"], "goal": p["goal"],
-                               "methods": p["methods"], "milestones": p["milestones"],
+                               "methods": p["methods"], "inputs": p["inputs"], "outputs": p["outputs"],
+                               "milestones": p["milestones"],
                                "source": p.get("source", {})} for p in phases],
+             "edge_bases": [{"from": e.get("from"), "to": e.get("to"), "basis": e.get("basis")} for e in edges],
              "missing_milestones": [p["id"] for p in phases if not p["milestones"]],
              "route_overflow": overflow,
              "n_nodes": len(positions), "n_edges": len(edges),

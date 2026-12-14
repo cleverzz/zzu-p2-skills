@@ -17,7 +17,7 @@ physical part is not duplicated.  Candidates still require Agent review.
 import argparse, json, os, re, subprocess, sys
 
 from apparatus_lib import (add_port, clean_part_name, extract_apparatus,
-                           extract_part_parameters, is_placeholder_name, kind_of,
+                           extract_parameter_parts, extract_part_parameters, is_placeholder_name, kind_of,
                            normalize_key, normalize_part_ids, spatial_side,
                            split_connective, split_endpoint)
 
@@ -38,7 +38,10 @@ PHASE_HEAD = re.compile(
     r"(?P<cn>第\s*(?P<num>" + NUM_TOKEN + r")\s*(?:阶段|步|部分))|"
     r"(?P<en>(?:Phase|Stage)\s*(?P<arnum>\d{1,2}))", re.I)
 PHASE_FIELD = re.compile(r"(?:方法|技术手段|手段|研究内容|methods?|approach)\s*[:：]", re.I)
-MILESTONE_FIELD = re.compile(r"(?:里程碑|考核指标|阶段目标|milestones?|deliverables?)\s*[:：]", re.I)
+GOAL_FIELD = re.compile(r"(?:阶段目标|研究目标|目标|objectives?|goals?)\s*[:：]", re.I)
+INPUT_FIELD = re.compile(r"(?:输入|投入|inputs?)\s*[:：]", re.I)
+OUTPUT_FIELD = re.compile(r"(?:输出|产出|outputs?)\s*[:：]", re.I)
+MILESTONE_FIELD = re.compile(r"(?:里程碑|考核指标|milestones?|deliverables?)\s*[:：]", re.I)
 RECYCLE_REF = re.compile(
     r"(?:回流|返回|循环|重复|返工|recycle|repeat|return)\s*(?:至|到|to)?\s*"
     r"(?:步骤|step|第)\s*(" + NUM_TOKEN + r")\s*步?", re.I)
@@ -202,33 +205,40 @@ def scoped_materials(summary):
 
 
 def parse_phases(text, file_name):
-    """Parse Chinese/English stage headings with explicit method and milestone fields."""
+    """Parse stage name, objective, methods, inputs, outputs and milestones separately."""
     heads = list(PHASE_HEAD.finditer(text))
     phases = []
     for index, head in enumerate(heads):
         number = cn_number(head.group("num") or head.group("arnum"))
         if number is None:
             continue
-        end = heads[index + 1].start() if index + 1 < len(heads) else min(len(text), head.end() + 400)
-        body = text[head.end():end]
-        body = re.split(r"\n\s*\n", body)[0]
-        methods_at = PHASE_FIELD.search(body)
-        milestone_at = MILESTONE_FIELD.search(body)
-        cuts = sorted(pos for pos in (methods_at.start() if methods_at else None,
-                                      milestone_at.start() if milestone_at else None)
-                      if pos is not None)
-        goal_end = cuts[0] if cuts else len(body)
-        goal = body[:goal_end].strip(" \t，。；;:：")
-        methods, milestones = [], []
-        if methods_at:
-            stop = milestone_at.start() if milestone_at and milestone_at.start() > methods_at.start() else len(body)
-            methods = split_items(body[methods_at.end():stop])
-        if milestone_at:
-            milestones = split_items(body[milestone_at.end():])
-        if not goal and not methods and not milestones:
+        end = heads[index + 1].start() if index + 1 < len(heads) else len(text)
+        body = re.split(r"\n\s*\n", text[head.end():end])[0]
+        fields = []
+        for kind, pattern in (("methods", PHASE_FIELD), ("goal", GOAL_FIELD),
+                              ("inputs", INPUT_FIELD), ("outputs", OUTPUT_FIELD),
+                              ("milestones", MILESTONE_FIELD)):
+            match = pattern.search(body)
+            if match:
+                fields.append((match.start(), kind, match))
+        fields.sort(key=lambda item: item[0])
+        first_field = fields[0][0] if fields else len(body)
+        heading = body[:first_field].strip(" \t，。；;:：")
+        values = {"methods": [], "goal": "", "inputs": [], "outputs": [], "milestones": []}
+        for field_index, (_, kind, match) in enumerate(fields):
+            stop = fields[field_index + 1][0] if field_index + 1 < len(fields) else len(body)
+            content = body[match.end():stop]
+            if kind == "goal":
+                values[kind] = re.sub(r"\s+", " ", content).strip(" \t，。；;:：")
+            else:
+                values[kind] = split_items(content)
+        if not heading and not any(values.values()):
             continue
-        phases.append({"id": "phase%d" % number, "name": goal or "阶段 %d" % number,
-                       "goal": "", "methods": methods, "milestones": milestones,
+        phases.append({"id": "phase%d" % number,
+                       "name": heading or values["goal"] or "阶段 %d" % number,
+                       "goal": values["goal"], "methods": values["methods"],
+                       "inputs": values["inputs"], "outputs": values["outputs"],
+                       "milestones": values["milestones"],
                        "source": {"file": file_name, "span": [head.start(), end]},
                        "stage_number": number})
     unique, seen = [], set()
@@ -315,6 +325,7 @@ def main():
 
         # Steps: the first numbered mention defines the step; later mentions of the
         # same number ("回流至步骤3") are references and must not create duplicates.
+        file_steps = []
         for mm in STEP_PAT.finditer(text):
             number = cn_number(mm.group("marked") or mm.group("cnstep") or mm.group("paren") or
                                 mm.group("lined") or mm.group("roman") or mm.group("aim"))
@@ -329,10 +340,11 @@ def main():
                     "source": {"file": m["name"], "span": [mm.start(), mm.end()]}}
             if re.match(r"^[\d.]+(?:\s|$)", item["text"]):
                 continue  # section numbering such as "3.2 Methods", not a procedure step
-            if reference or any(step["n"] == number for step in steps):
+            if reference or any(step["n"] == number for step in file_steps):
                 step_references.append(item)
                 continue
             steps.append(item)
+            file_steps.append(item)
 
         # Connections and material flow: port-aware matches above own their spans.
         for mm in CONNECT_PAT.finditer(text):
@@ -410,13 +422,16 @@ def main():
                                                  "span": [mm.start(3) + continuation.start(),
                                                           mm.start(3) + continuation.end()]}})
 
+        for candidate in extract_parameter_parts(text, m["name"], lex):
+            part(candidate["name"], candidate["source"], candidate.get("kind"))
         for assignment in extract_part_parameters(text, m["name"], parts):
             target = seen.get(normalize_key(assignment["part"]))
             if target is not None:
                 target["parameters"].append(assignment["parameter"])
 
-        # Sequential step edges in appearance order.
-        for s1, s2 in zip(steps, steps[1:]):
+        # Sequential step edges stay inside one source file; a second document may
+        # be an independent protocol rather than the continuation of the first.
+        for s1, s2 in zip(file_steps, file_steps[1:]):
             first_source, second_source = s1.get("source", {}), s2.get("source", {})
             if first_source.get("file") == second_source.get("file") and \
                     isinstance(first_source.get("span"), list) and isinstance(second_source.get("span"), list):
@@ -435,7 +450,7 @@ def main():
             if target is None:
                 continue
             owner = None
-            for step in steps:
+            for step in file_steps:
                 span = (step.get("source") or {}).get("span")
                 if isinstance(span, list) and span[0] <= recycle.start():
                     owner = step
@@ -448,7 +463,9 @@ def main():
 
         parallel = bool(re.search(r"同时|并行|meanwhile|in parallel", text, re.I))
         loop = bool(re.search(r"回流|循环|重复|repeat|recycle", text, re.I))
-        terminal = bool(re.search(r"结束|终止|until|终止条件", text, re.I))
+        terminal = bool(re.search(
+            r"结束|终止|终止条件|\buntil\b[^.\n]{0,40}\b(?:complete|completed|finish|finished|end|done)\b",
+            text, re.I))
 
     uniq, es = set(), []
     for e in edges:

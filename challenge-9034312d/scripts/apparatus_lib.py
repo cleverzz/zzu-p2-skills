@@ -208,9 +208,19 @@ def add_port(part, name, source, side=None):
     return port
 
 
-def connection_direction(verb):
+def connection_direction(verb, from_port=None, to_port=None):
     low = str(verb).lower()
     if re.search(r"流入|进入|通入|feeds?\s+into|flows?\s+into", low):
+        return "forward"
+    from_direction = port_direction(from_port or "")
+    to_direction = port_direction(to_port or "")
+    if from_direction == "out" and to_direction == "in":
+        return "forward"
+    if from_direction == "in" and to_direction == "out":
+        return "reverse"
+    if from_direction == "out" and to_direction != "out":
+        return "forward"
+    if to_direction == "in" and from_direction != "in":
         return "forward"
     return "unspecified"
 
@@ -262,6 +272,32 @@ def extract_part_parameters(text, file_name, parts):
                            for p in existing):
                     assignments.append({"part": name, "parameter": parameter})
     return assignments
+
+
+def extract_parameter_parts(text, file_name, lexicon):
+    """Find device names that occur only in a parameter statement.
+
+    A pump need not appear in the inventory to be a real source entity. These
+    candidates are restricted to device-looking names so phrases such as
+    "culture temperature" do not create a vessel.
+    """
+    pattern = re.compile(
+        r"(?P<part>(?:[A-Za-z][\w-]*\s+){0,3}[A-Za-z][\w-]*|"
+        r"[\u4e00-\u9fff][\w\u4e00-\u9fff-]{0,24}?)\s*(?:的\s*)?"
+        r"(?P<name>" + PARAMETER_WORD + r")\s*(?:为|是|=|:|：|of|was|were|is)?\s*"
+        r"(?P<value>[+-]?\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)\s*"
+        r"(?P<unit>" + PARAMETER_UNIT + r")", re.I)
+    candidates = []
+    for match in pattern.finditer(text):
+        name = clean_part_name(match.group("part"))
+        if not name or len(name) > 48 or is_placeholder_name(name):
+            continue
+        kind = kind_of(name, lexicon)
+        if kind not in ("instrument", "container") and not DEVICE_SUFFIX.search(name):
+            continue
+        candidates.append({"name": name, "kind": kind,
+                           "source": {"file": file_name, "span": [match.start(), match.end()]}})
+    return candidates
 
 
 def table_rows(text, force=False):
@@ -425,7 +461,8 @@ def extract_apparatus(text, file_name, lexicon):
         to_port = ensure_port(right_part, match.group("to_port"), source, to_side)
         edges.append({"from": left_part["name"], "to": right_part["name"],
                       "from_port": from_port["name"], "to_port": to_port["name"],
-                      "kind": "pipe", "direction": connection_direction(match.group("verb")),
+                      "kind": "pipe", "direction": connection_direction(
+                          match.group("verb"), from_port["name"], to_port["name"]),
                       "verb": match.group("verb"), "inferred": False, "source": source})
         connection_spans.append([match.start(), match.end()])
 
@@ -1039,6 +1076,8 @@ def render_apparatus(st, outdir, title=None):
     svg.append("<defs>"
                '<marker id="arr-forward" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">'
                '<path d="M0,0 L10,5 L0,10 z" fill="#2166ac"/></marker>'
+               '<marker id="arr-reverse" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">'
+               '<path d="M0,0 L10,5 L0,10 z" fill="#2166ac"/></marker>'
                '<marker id="arr-back" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">'
                '<path d="M0,0 L10,5 L0,10 z" fill="#b2182b"/></marker></defs>')
     if title:
@@ -1047,9 +1086,10 @@ def render_apparatus(st, outdir, title=None):
     svg.append('<g id="edges">')
     for binding in bindings:
         direction = binding["direction"]
-        color = "#b2182b" if direction == "back" else "#2166ac" if direction == "forward" else "#586675"
+        color = "#b2182b" if direction == "back" else "#2166ac" if direction in ("forward", "reverse") else "#586675"
         marker = "arr-back" if direction == "back" else "arr-forward" if direction == "forward" else None
-        marker_attr = ' marker-end="url(#%s)"' % marker if marker else ""
+        marker_attr = ' marker-start="url(#arr-reverse)"' if direction == "reverse" else \
+            (' marker-end="url(#%s)"' % marker if marker else "")
         dash = ' stroke-dasharray="6,4"' if binding["route"] == "loop" else ""
         if binding.get("basis") == "series_statement":
             dash = ' stroke-dasharray="3,3"'
@@ -1163,15 +1203,26 @@ def render_apparatus(st, outdir, title=None):
 
     has_streams = any(symbol_of(part) == "stream" for part in parts)
     has_series = any(edge.get("basis") == "series_statement" for edge in st.get("edges", []))
-    rows = [("line", "#586675", "", "",
-             "assembly connection stated in source; no flow direction asserted"),
-            ("line", "#2166ac", ' marker-end="url(#arr-forward)"', "",
-             "source-stated flow direction"),
-            ("circle", "", "", "",
-             "explicit interface; instance labels keep same-kind parts distinct")]
+    has_undirected = any(binding.get("direction") == "unspecified" for binding in bindings)
+    has_directed = any(binding.get("direction") in ("forward", "reverse") for binding in bindings)
+    has_back = any(binding.get("direction") == "back" for binding in bindings)
+    has_interfaces = any(laid_out_ports.values())
+    rows = []
+    if has_undirected:
+        rows.append(("line", "#586675", "", "",
+                     "assembly connection stated in source; no flow direction asserted"))
     if has_series:
-        rows.insert(1, ("line", "#586675", "", ' stroke-dasharray="3,3"',
-                        "series chain: order follows the listing, not confirmed"))
+        rows.append(("line", "#586675", "", ' stroke-dasharray="3,3"',
+                     "series chain: order follows the listing, not confirmed"))
+    if has_directed:
+        rows.append(("line", "#2166ac", ' marker-end="url(#arr-forward)"', "",
+                     "source-stated flow direction"))
+    if has_back:
+        rows.append(("line", "#b2182b", ' marker-end="url(#arr-back)"', ' stroke-dasharray="6,4"',
+                     "source-stated recycle / back flow"))
+    if has_interfaces:
+        rows.append(("circle", "", "", "",
+                     "explicit interface; instance labels keep same-kind parts distinct"))
     if has_streams:
         rows.append(("chip", "", "", "",
                      "material stream stated in the text, not a vessel"))
