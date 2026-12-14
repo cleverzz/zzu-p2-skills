@@ -33,5 +33,10 @@
     "width_mm": 254, "dpi": 150, "min_font_pt": 12, "min_line_width_pt": 0.75,
     "formats": ["png", "pdf"], "color_space": "RGB", "embed_fonts": true,
     "note": "答辩/汇报幻灯片"
+  },
+  "poster_300mm_300dpi": {
+    "width_mm": 300, "dpi": 300, "min_font_pt": 7, "min_line_width_pt": 0.5,
+    "formats": ["png", "pdf"], "color_space": "RGB", "embed_fonts": true,
+    "note": "整页宽海报/挂图；双栏放不下的密集图在此版面仍按 7pt 下限检查"
   }
 }

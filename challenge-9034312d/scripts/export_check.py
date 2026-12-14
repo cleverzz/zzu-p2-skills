@@ -6,6 +6,9 @@ import os
 import re
 import shutil
 import subprocess
+import time
+
+STARTED = time.time()
 
 
 def svg_size(svg_path):
@@ -42,6 +45,60 @@ def scaled_pdf_svg(svg_path, preset):
     return scaled, scaled
 
 
+def find_browser():
+    """Any installed Chromium keeps text vectorial and embeds the fonts it uses."""
+    candidates = [os.environ.get("SKILL_BROWSER"),
+                  r"C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe",
+                  r"C:/Program Files/Microsoft/Edge/Application/msedge.exe",
+                  r"C:/Program Files/Google/Chrome/Application/chrome.exe",
+                  r"C:/Program Files (x86)/Google/Chrome/Application/chrome.exe",
+                  "/usr/bin/google-chrome", "/usr/bin/chromium", "/usr/bin/chromium-browser",
+                  "/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"]
+    for path in candidates:
+        if path and os.path.exists(path):
+            return path
+    for name in ("google-chrome", "chromium", "chromium-browser", "msedge"):
+        found = shutil.which(name)
+        if found:
+            return found
+    return None
+
+
+def browser_pdf(svg_path, out_path, preset):
+    """Print the SVG through headless Chromium; keeps vectors and embeds fonts."""
+    browser = find_browser()
+    if not browser:
+        return None
+    with open(svg_path, encoding="utf-8") as handle:
+        text = handle.read()
+    width, height = svg_size(svg_path)
+    page_width = preset.get("width_mm", 85)
+    page_height = page_width * height / width if width else page_width
+    body = re.sub(r"^<\?xml[^>]*>\s*", "", text).strip()
+    html = ("<!doctype html><html><head><meta charset='utf-8'>"
+            "<style>@page{size:%.2fmm %.2fmm;margin:0}html,body{margin:0;padding:0}"
+            "svg{display:block;width:%.2fmm;height:auto}</style></head><body>%s</body></html>" %
+            (page_width, page_height, page_width, body))
+    html_path = os.path.splitext(out_path)[0] + ".export_tmp.html"
+    with open(html_path, "w", encoding="utf-8") as handle:
+        handle.write(html)
+    try:
+        subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-sandbox",
+                        "--print-to-pdf=" + os.path.abspath(out_path), "--no-pdf-header-footer",
+                        "file:///" + os.path.abspath(html_path).replace("\\", "/")],
+                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
+    except Exception:  # noqa: BLE001 - browser printing is best effort
+        return None
+    finally:
+        if os.path.exists(html_path):
+            os.remove(html_path)
+    if os.path.exists(out_path):
+        with open(out_path, "rb") as handle:
+            if handle.read(5) == b"%PDF-" and os.path.getsize(out_path) > 1024:
+                return "chromium-headless"
+    return None
+
+
 def render(svg_path, out_path, fmt, preset):
     width, height = svg_size(svg_path)
     target_width = int(round(preset.get("width_mm", 85) / 25.4 * preset.get("dpi", 300)))
@@ -73,8 +130,6 @@ def render(svg_path, out_path, fmt, preset):
         if fmt == "png" and shutil.which("magick"):
             commands.append(["magick", "-background", "white", render_svg,
                              "-resize", "%dx" % target_width, out_path])
-        if fmt == "pdf" and shutil.which("magick"):
-            commands.append(["magick", "-background", "white", render_svg, out_path])
         for command in commands:
             if not shutil.which(command[0]):
                 continue
@@ -85,6 +140,19 @@ def render(svg_path, out_path, fmt, preset):
                     return command[0]
             except Exception:
                 continue
+        if fmt == "pdf":
+            engine = browser_pdf(render_svg, out_path, preset)
+            if engine:
+                return engine
+            if shutil.which("magick"):
+                try:
+                    subprocess.run(["magick", "-background", "white", render_svg, out_path],
+                                   check=True, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   timeout=180)
+                    if os.path.exists(out_path) and os.path.getsize(out_path) > 0:
+                        return "magick"
+                except Exception:
+                    pass
         return None
     finally:
         if temporary_svg and os.path.exists(temporary_svg):
@@ -130,6 +198,46 @@ def scaled_parameters(svg_path, preset):
     return font, line
 
 
+def font_report(svg_path):
+    """Resolve each CSS font stack against the fonts actually installed here."""
+    try:
+        with open(svg_path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return {"stacks": [], "status": "unknown"}
+    generic = {"serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui"}
+    stacks = []
+    for match in re.finditer(r'font-family="([^"]+)"', text):
+        value = match.group(1)
+        if any(entry["value"] == value for entry in stacks):
+            continue
+        families = [family.strip().strip("'\"") for family in value.split(",")]
+        families = [family for family in families if family]
+        stacks.append({"value": value, "families": families, "resolved": None})
+    try:
+        from matplotlib import font_manager
+        known = [(entry.name, entry.name.lower()) for entry in font_manager.fontManager.ttflist]
+    except Exception:  # noqa: BLE001 - font probing is best effort
+        known = None
+    for entry in stacks:
+        if known is None:
+            entry["status"] = "unknown"
+            continue
+        for family in entry["families"]:
+            if family.lower() in generic or family in {name for name, _ in known} or \
+                    any(family.lower() in low for _, low in known):
+                entry["resolved"] = family
+                break
+        entry["status"] = "ok" if entry["resolved"] else "unresolved"
+    if any(entry.get("status") == "unresolved" for entry in stacks):
+        status = "unresolved"
+    elif any(entry.get("status") == "unknown" for entry in stacks):
+        status = "unknown"
+    else:
+        status = "ok"
+    return {"stacks": stacks, "status": status}
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("svg")
@@ -140,19 +248,25 @@ def main():
     with open(args.params, encoding="utf-8") as f:
         presets = json.load(f)
     requested_preset = args.preset
+    preset_reason = args.preset
     if args.preset == "auto":
-        args.preset = "double_column_300dpi"
-        for name in ("single_column_300dpi", "double_column_300dpi"):
+        args.preset = "poster_300mm_300dpi"
+        chosen_reason = "widest available preset"
+        for name in ("single_column_300dpi", "double_column_300dpi", "poster_300mm_300dpi"):
             candidate = presets.get(name, {})
             font, line = scaled_parameters(args.svg, candidate)
             font_ok = font is None or font >= candidate.get("min_font_pt", 7)
             line_ok = line is None or line >= candidate.get("min_line_width_pt", 0.5)
             if font_ok and line_ok:
                 args.preset = name
+                chosen_reason = "smallest preset that meets the %.0f pt / %.2f pt floors" % (
+                    candidate.get("min_font_pt", 7), candidate.get("min_line_width_pt", 0.5))
                 break
+        preset_reason = chosen_reason
     preset = presets.get(args.preset, {})
     report = {"svg": analyze_svg(args.svg), "preset_name": args.preset,
               "requested_preset_name": requested_preset, "preset": preset,
+              "preset_reason": preset_reason,
               "exports": [], "warnings": []}
     try:
         from PIL import Image
@@ -190,12 +304,27 @@ def main():
                 if not entry["pdf_header_valid"]:
                     entry["status"] = "failed"
                     report["warnings"].append("PDF header is invalid")
-                entry["vector_verified"] = engine in ("cairosvg", "rsvg-convert", "inkscape")
+                with open(out, "rb") as f:
+                    payload = f.read()
+                entry["embedded_font_programs"] = len(re.findall(rb"/FontFile[23]?", payload))
+                entry["embedded_images"] = payload.count(b"/Subtype /Image")
+                entry["text_selectable"] = b"/Font" in payload and entry["embedded_font_programs"] > 0
+                # Vector if a known vector engine produced it, or if the file itself
+                # carries font programs and no embedded raster image.
+                entry["vector_verified"] = engine in ("cairosvg", "rsvg-convert", "inkscape",
+                                                      "chromium-headless") or \
+                    (entry["embedded_font_programs"] > 0 and entry["embedded_images"] == 0)
+                if entry["vector_verified"] and not entry["text_selectable"]:
+                    report["warnings"].append(
+                        "PDF has no embedded font program; text may not travel with the file")
                 page_size = pdf_page_size(out)
                 if page_size:
                     physical_width = page_size[0] * 25.4 / 72.0
+                    physical_height = page_size[1] * 25.4 / 72.0
                     entry["page_size_pt"] = page_size
                     entry["physical_width_mm"] = round(physical_width, 3)
+                    entry["physical_height_mm"] = round(physical_height, 3)
+                    entry["fits_a4_text_block"] = physical_height <= 260.0
                     entry["preset_width_match"] = abs(physical_width - preset.get("width_mm", physical_width)) <= 0.75
                     if not entry["preset_width_match"]:
                         report["warnings"].append("PDF page width %.2fmm does not match preset %.2fmm" %
@@ -205,6 +334,11 @@ def main():
                     report["warnings"].append("PDF MediaBox unavailable; physical page size not verified")
                 if not entry["vector_verified"]:
                     report["warnings"].append("PDF used a raster fallback; editable vector SVG is retained")
+                if entry.get("page_size_pt") and not entry.get("fits_a4_text_block", True):
+                    report["warnings"].append(
+                        "figure is %.0fmm tall at %.0fmm wide, taller than an A4 text block; "
+                        "split panels or place it on a wider preset" %
+                        (entry.get("physical_height_mm", 0), entry.get("physical_width_mm", 0)))
             if fmt == "png" and Image and os.path.exists(out):
                 with Image.open(out) as image:
                     if preset.get("color_space") == "RGB" and image.mode != "RGB":
@@ -227,8 +361,9 @@ def main():
             minimum = analysis["min_font_size_px"] * 0.75 * scale
             report["scaled_min_font_pt"] = round(minimum, 2)
             if minimum < preset.get("min_font_pt", 7):
-                report["warnings"].append("scaled min font %.1fpt < preset %.1fpt" %
-                                          (minimum, preset.get("min_font_pt", 7)))
+                report["warnings"].append("scaled min font %.1fpt < preset %.1fpt even at %s" %
+                                          (minimum, preset.get("min_font_pt", 7),
+                                           preset.get("width_mm", "?")))
         if analysis["min_stroke_width_px"] is not None:
             line = analysis["min_stroke_width_px"] * 0.75 * scale
             report["scaled_min_line_pt"] = round(line, 2)
@@ -236,7 +371,14 @@ def main():
                 report["warnings"].append("min stroke width below preset floor")
     if report["svg"]["editable_text_elements"] == 0:
         report["warnings"].append("no editable <text> elements found")
+    report["fonts"] = font_report(args.svg)
+    if report["fonts"]["status"] == "unresolved":
+        unresolved = [entry["value"] for entry in report["fonts"]["stacks"]
+                      if entry.get("status") == "unresolved"]
+        report["warnings"].append("no installed font for stack (%s); glyphs may render as boxes" %
+                                  "; ".join(unresolved))
     report["warnings"] = list(dict.fromkeys(report["warnings"]))
+    report["duration_seconds"] = round(time.time() - STARTED, 3)
     path = os.path.splitext(args.svg)[0] + ".export_report.json"
     with open(path, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)

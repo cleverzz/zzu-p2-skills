@@ -69,6 +69,9 @@ def main():
     checks.append({"check": "journal_parameters", "status": "warn" if export.get("warnings") else "pass",
                    "warnings": export.get("warnings", [])})
     out = {"case_id": summary.get("case_id", "unknown"), "checks": checks,
+           "summary": {"pass": sum(1 for c in checks if c["status"] == "pass"),
+                       "warn": sum(1 for c in checks if c["status"] == "warn"),
+                       "fail": sum(1 for c in checks if c["status"] == "fail")},
            "n_fail": sum(c["status"] == "fail" for c in checks),
            "n_warn": sum(c["status"] == "warn" for c in checks)}
     path = os.path.join(args.outdir, "validation.json")

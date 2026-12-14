@@ -1,5 +1,5 @@
 {
-  "connection_verbs": ["连接", "接入", "通过", "经", "通向", "流入", "进入", "通入", "接到", "连到", "feeds into", "connects to", "flows into", "linked to", "attached to"],
+  "connection_verbs": ["连接", "接入", "通过", "经", "通向", "流入", "进入", "通入", "接到", "连到", "泵入", "泵送至", "输送至", "取样自", "feeds into", "connects to", "flows into", "linked to", "attached to"],
   "flow_direction": {
     "forward": ["流入", "进入", "通入", "feeds into", "flows into", "inlet"],
     "back": ["回流", "循环", "返回", "recycle", "loop back"]
@@ -8,8 +8,13 @@
   "loop_markers": ["回流", "循环", "重复", "repeat", "recycle"],
   "terminal_markers": ["结束", "终止", "until"],
   "part_kinds": {
-    "instrument": ["仪", "泵", "阀", "釜", "塔", "炉", "泵", "泵", "pump", "valve", "reactor", "column", "furnace", "sensor", "detector", "色谱", "光谱"],
-    "container": ["瓶", "罐", "槽", "储", "tank", "vessel", "bottle", "reservoir"],
+    "instrument": ["仪", "泵", "阀", "釜", "塔", "炉", "柱", "腔", "电极", "探头", "注射器", "滤器", "冷阱", "混合器", "振荡器", "培养箱", "离心机", "天平", "流量计", "加热器", "冷却器", "收集器", "反应器", "反应釜", "发酵罐", "搅拌器",
+                   "pump", "valve", "reactor", "column", "furnace", "sensor", "detector", "electrode", "probe", "chamber", "mixer", "shaker", "incubator", "centrifuge", "balance", "flow meter", "heater", "cooler", "collector", "syringe", "filter", "trap", "色谱", "光谱", "detector"],
+    "container": ["瓶", "罐", "槽", "储", "tank", "vessel", "bottle", "reservoir", "flask", "bag"],
     "stage": ["阶段", "step", "stage", "phase", "里程碑", "milestone"]
-  }
+  },
+  "inventory_markers": ["装置清单", "设备清单", "部件清单", "仪器清单", "parts list", "component list", "apparatus list",
+                        "equipped with", "consists of", "comprises", "includes", "assembled from",
+                        "配备", "配有", "包括", "包含"],
+  "swap_verbs": ["withdrawn from", "sampled from", "drawn from", "eluted from", "取样自", "取出自"]
 }

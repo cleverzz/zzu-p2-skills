@@ -66,7 +66,7 @@ def main():
     case = {}
     if os.path.exists(args.case_json):
         try:
-            with open(args.case_json, encoding="utf-8") as f:
+            with open(args.case_json, encoding="utf-8-sig") as f:
                 case = json.load(f)
         except (OSError, json.JSONDecodeError) as exc:
             print("warn: case.json parse error: %s" % exc, file=sys.stderr)

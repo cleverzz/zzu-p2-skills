@@ -10,9 +10,179 @@ Checks (validation.json):
   loop_consistency    loop edges point to earlier steps (structurally valid)
   terminal_present    termination declared or missing (warn)
 """
-import argparse, json, os
+import argparse, json, os, re, time
 
 from extract_rig import read_material
+
+STARTED = time.time()
+
+
+def squeeze(text):
+    return re.sub(r"\s+", "", text or "")
+
+
+def load_source_texts(summary):
+    """Raw text of every listed material, keyed by the name used in source.file."""
+    texts = {}
+    for material in summary.get("materials") or []:
+        path = material.get("path") or ""
+        name = material.get("name") or os.path.basename(path)
+        if not path or not os.path.exists(path):
+            continue
+        try:
+            texts[name] = read_material(path)
+        except Exception:  # noqa: BLE001 - an unreadable source is reported elsewhere
+            continue
+    return texts
+
+
+def slice_span(raw, source):
+    span = (source or {}).get("span")
+    if raw is None or not isinstance(span, list) or len(span) != 2:
+        return None
+    try:
+        start = max(0, int(span[0]))
+        end = min(len(raw), int(span[1]))
+    except (TypeError, ValueError):
+        return None
+    return raw[start:end] if end > start else None
+
+
+def verbatim_check(st, summary):
+    """Every drawn label must appear in the cited span, or at least in the file.
+
+    This is the guard against content that was polished into something the source
+    never said: a label absent from the whole material is a failure, a label that
+    only drifted outside its cited span is a warning.
+    """
+    texts = load_source_texts(summary)
+    squeezed_files = {name: squeeze(text) for name, text in texts.items()}
+    items = []
+    for part in st.get("parts") or []:
+        items.append(("part", part.get("name"), part.get("source")))
+        for port in part.get("ports") or []:
+            items.append(("port", port.get("name"), port.get("source")))
+        for param in part.get("parameters") or []:
+            label = ("%s %s" % (param.get("value", ""), param.get("unit") or "")).strip()
+            items.append(("parameter", label, param.get("source")))
+    for step in st.get("steps") or []:
+        items.append(("step", step.get("text"), step.get("source")))
+    for phase in st.get("phases") or []:
+        items.append(("phase", phase.get("goal") or phase.get("name"), phase.get("source")))
+        if phase.get("milestone"):
+            items.append(("milestone", phase.get("milestone"), phase.get("source")))
+
+    paraphrased, outside, absent, unchecked = [], [], [], []
+    for kind, label, source in items:
+        name = (source or {}).get("file")
+        raw = texts.get(name)
+        squeezed = squeeze(label)
+        if not squeezed:
+            continue
+        if raw is None:
+            unchecked.append({"kind": kind, "label": label, "file": name})
+            continue
+        cited = squeeze(slice_span(raw, source) or "")
+        if cited and squeezed in cited:
+            continue
+        if squeezed in squeezed_files.get(name, ""):
+            outside.append({"kind": kind, "label": label, "file": name,
+                            "span": (source or {}).get("span")})
+            continue
+        grams = {squeezed[i:i + 2] for i in range(max(1, len(squeezed) - 1))}
+        hits = sum(1 for gram in grams if gram and gram in squeezed_files.get(name, ""))
+        if grams and hits / float(len(grams)) >= 0.6:
+            paraphrased.append({"kind": kind, "label": label, "file": name,
+                                "coverage": round(hits / float(len(grams)), 2)})
+        else:
+            absent.append({"kind": kind, "label": label, "file": name,
+                           "span": (source or {}).get("span")})
+
+    status = "fail" if absent else ("warn" if (paraphrased or outside or unchecked) else "pass")
+    return {"check": "verbatim_labels", "status": status,
+            "checked": len(items), "exact": len(items) - len(paraphrased) - len(outside)
+            - len(absent) - len(unchecked),
+            "outside_cited_span": outside[:12], "paraphrased": paraphrased[:12],
+            "absent_from_material": absent[:12], "no_text_access": unchecked[:12],
+            "note": "labels are compared with the material text after whitespace removal; "
+                    "content absent from the whole material is a fabrication, drift outside "
+                    "the cited span is only a warning"}
+
+
+def svg_bounds(svg_path):
+    """Flag coordinates that fall outside the declared viewBox (canvas overflow)."""
+    try:
+        with open(svg_path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return None
+    box = re.search(r'viewBox="([-\d.]+) ([-\d.]+) ([\d.]+) ([\d.]+)"', text)
+    if not box:
+        return None
+    min_x, min_y, width, height = (float(value) for value in box.groups())
+    outside = []
+    legend = re.search(r'<g id="legend"[^>]*transform="translate\(([-\d.]+),([-\d.]+)\)"[^>]*>(.*?)</g>',
+                       text, re.S)
+    body = text
+    if legend:
+        body = text[:legend.start()] + text[legend.end():]
+        offset_x, offset_y = float(legend.group(1)), float(legend.group(2))
+        rect = re.search(r'<rect[^>]*x="([-\d.]+)"[^>]*y="([-\d.]+)"[^>]*width="([\d.]+)" height="([\d.]+)"',
+                         legend.group(3))
+        if rect:
+            left = offset_x + float(rect.group(1))
+            top = offset_y + float(rect.group(2))
+            right = left + float(rect.group(3))
+            bottom = top + float(rect.group(4))
+            if left < min_x - 1 or right > min_x + width + 1 or \
+                    top < min_y - 1 or bottom > min_y + height + 1:
+                outside.append({"attr": "legend", "value": [left, right, top, bottom],
+                                "tag": "legend box exceeds the viewBox"})
+    offset_stack = [(0.0, 0.0)]
+    for token in re.finditer(r'<g\b([^>]*)>|</g>|<(?:rect|circle|line|text|path)\b([^>]*)>', body):
+        if token.group(0) == "</g>":
+            if len(offset_stack) > 1:
+                offset_stack.pop()
+            continue
+        if token.group(1) is not None:
+            shift = re.search(r'transform="translate\(([-\d.]+)[ ,]([-\d.]+)\)"', token.group(1))
+            parent_x, parent_y = offset_stack[-1]
+            offset_stack.append((parent_x + (float(shift.group(1)) if shift else 0.0),
+                                 parent_y + (float(shift.group(2)) if shift else 0.0)))
+            continue
+        attrs = token.group(2) or ""
+        if 'class="flow-step"' in attrs:
+            continue
+        offset_x, offset_y = offset_stack[-1]
+        for name, value in re.findall(r'\b(x|y|cx|cy|x1|y1|x2|y2)="([-\d.]+)"', attrs):
+            limit_x = (name in ("x", "cx", "x1", "x2"))
+            coordinate = float(value) + (offset_x if limit_x else offset_y)
+            low = min_x if limit_x else min_y
+            high = (min_x + width) if limit_x else (min_y + height)
+            if coordinate < low - 1 or coordinate > high + 1:
+                outside.append({"attr": name, "value": coordinate, "tag": token.group(0)[:60]})
+    return {"viewbox": [min_x, min_y, width, height], "outside": outside}
+
+
+def legend_color_check(svg_path):
+    """Every legend swatch colour must also be drawn on the figure itself."""
+    try:
+        with open(svg_path, encoding="utf-8") as f:
+            text = f.read()
+    except OSError:
+        return None
+    legend = re.search(r'<g id="legend".*?</g>', text, re.S)
+    if not legend:
+        return None
+    legend_text = legend.group(0)
+    colors = sorted({color.lower() for color in re.findall(r'stroke="(#[0-9a-fA-F]{6})"', legend_text)} |
+                    {color.lower() for color in re.findall(r'fill="(#[0-9a-fA-F]{6})"', legend_text)})
+    colors = [c for c in colors if c not in ("#ffffff", "#bbbbbb", "#bbb", "#dddddd")]
+    body = text[:legend.start()] + text[legend.end():]
+    body_colors = {color.lower() for color in re.findall(r'(?:stroke|fill)="(#[0-9a-fA-F]{6})"', body)}
+    missing = [color for color in colors if color not in body_colors]
+    return {"colors": colors, "missing": missing}
+
 
 def main():
     ap = argparse.ArgumentParser()
@@ -29,6 +199,13 @@ def main():
     checks.append({"check": "scientific_review", "status": "pass" if st.get("reviewed") else "fail",
                    "reviewed": bool(st.get("reviewed")),
                    "note": "generation cannot be complete until the Agent compares parts, parameters, steps, phases and directions with the source"})
+    unreadable = st.get("unreadable_materials") or []
+    checks.append({"check": "material_readability",
+                   "status": "warn" if unreadable else "pass",
+                   "unreadable": unreadable,
+                   "note": "listed but not readable as text; state the limit in result.uncertainty instead of inventing content"})
+    if st.get("mode") == "edit" or st.get("parts") or st.get("steps") or st.get("phases"):
+        checks.append(verbatim_check(st, summary))
 
     provenance_items = list(st.get("parts", [])) + list(st.get("steps", [])) + \
         list(st.get("edges", [])) + list(st.get("phases", [])) + list(st.get("insets", []))
@@ -76,10 +253,16 @@ def main():
                    "conflicts": conflicts, "explicit_reciprocal_loops": reciprocal_loops,
                    "note": "a source-stated recycle/back edge is not a reverse-direction conflict"})
 
-    inferred = [(e["from"], e["to"]) for e in st["edges"] if e.get("inferred")]
-    checks.append({"check": "inferred_edges", "status": "pass" if not inferred else "fail",
-                   "inferred": inferred,
-                   "note": "policy: only explicitly stated connections may be drawn"})
+    inferred = [(e["from"], e["to"]) for e in st["edges"]
+                if e.get("inferred") and e.get("basis") != "series_statement"]
+    series_chain = [(e["from"], e["to"]) for e in st["edges"]
+                    if e.get("inferred") and e.get("basis") == "series_statement"]
+    checks.append({"check": "inferred_edges",
+                   "status": "fail" if inferred else ("warn" if series_chain else "pass"),
+                   "inferred": inferred, "series_statement_chain": series_chain,
+                   "note": "policy: only explicitly stated connections may be drawn; a chain drawn "
+                           "from a 'connected in series' statement keeps its order unverified and is "
+                           "reported as a warning"})
 
     loops = layout.get("loop_edges", [])
     checks.append({"check": "loop_consistency", "status": "pass", "loops": loops,
@@ -92,6 +275,26 @@ def main():
                    "groups": layout.get("parallel_groups", []),
                    "note": "not applicable to apparatus/route mode" if not parallel_applicable else
                            "declared step groups share the same row; intra-step simultaneous inputs are not invented as separate steps"})
+
+    if layout.get("mode") == "flow":
+        checks.append({"check": "flow_step_text",
+                       "status": "pass" if layout.get("step_text_rendered") else "fail",
+                       "note": "each numbered box must show the source step text, not only its number"})
+        duplicates = [n for n in {s["n"] for s in st.get("steps", [])}
+                      if sum(1 for x in st.get("steps", []) if x["n"] == n) > 1]
+        checks.append({"check": "flow_step_integrity",
+                       "status": "pass" if st.get("steps") and not duplicates else "fail",
+                       "steps": len(st.get("steps", [])),
+                       "rendered": layout.get("steps_rendered"),
+                       "duplicate_numbers": duplicates,
+                       "references": len(st.get("step_references") or []),
+                       "note": "a later mention such as 'recycle to step 3' is a back edge, not a new step"})
+        missing_nodes = [s["n"] for s in st.get("steps", [])
+                         if "step%d" % s["n"] not in (layout.get("positions") or {})]
+        if missing_nodes:
+            checks.append({"check": "flow_nodes_complete", "status": "fail",
+                           "missing_steps": missing_nodes,
+                           "note": "every extracted step must appear once in the rendered figure"})
 
     term_applicable = layout.get("mode") == "flow"
     term = st["structure_hints"].get("terminal")
@@ -222,6 +425,18 @@ def main():
         checks.append({"check": "apparatus_unconnected_parts",
                        "status": "warn" if unconnected else "pass", "parts": unconnected,
                        "note": "inventory parts remain visible; missing connections are not inferred"})
+        aliases = st.get("part_aliases") or []
+        checks.append({"check": "apparatus_aliases",
+                       "status": "warn" if aliases else "pass", "merged": aliases,
+                       "note": "connection endpoints were merged onto an inventory label; confirm each merge against the source"})
+        materials = [p for p in st.get("parts") or [] if p.get("role") == "material"]
+        candidates = st.get("role_candidates") or []
+        checks.append({"check": "material_roles",
+                       "status": "warn" if candidates else "pass",
+                       "materials": [p["name"] for p in materials],
+                       "open_questions": candidates,
+                       "note": "material streams are drawn as dashed chips; a wrong call can be corrected with the roles map "
+                               "in rig_structure.json ({\"roles\": {\"name\": \"material\"|\"equipment\"}})"})
 
     export = {}
     try:
@@ -245,12 +460,28 @@ def main():
                        "page_size_pt": pdf_export.get("page_size_pt"),
                        "preset_width_match": width_match})
     checks.append({"check": "journal_parameters", "status": "warn" if export.get("warnings") else "pass",
-                   "warnings": export.get("warnings", [])})
+                   "warnings": export.get("warnings", []),
+                   "panel_split_suggestion": layout.get("panel_split_suggestion")})
     checks.append({"check": "nonempty_result", "status": "pass" if layout.get("n_nodes") else "fail",
                    "nodes": layout.get("n_nodes", 0)})
+    svg_path = os.path.join(a.outdir, "rig.svg")
+    bounds = svg_bounds(svg_path)
+    if bounds:
+        overflow = bounds["outside"]
+        checks.append({"check": "canvas_bounds", "status": "fail" if overflow else "pass",
+                       "viewbox": bounds["viewbox"], "outside_points": overflow[:6]})
+    legend = legend_color_check(svg_path)
+    if legend:
+        checks.append({"check": "legend_color_match",
+                       "status": "pass" if not legend["missing"] else "warn",
+                       "legend_colors": legend["colors"], "colors_not_drawn": legend["missing"]})
     out = {"case_id": st["case_id"], "checks": checks,
+           "summary": {"pass": sum(1 for c in checks if c["status"] == "pass"),
+                       "warn": sum(1 for c in checks if c["status"] == "warn"),
+                       "fail": sum(1 for c in checks if c["status"] == "fail")},
            "n_fail": sum(1 for c in checks if c["status"] == "fail"),
-           "n_warn": sum(1 for c in checks if c["status"] == "warn")}
+           "n_warn": sum(1 for c in checks if c["status"] == "warn"),
+           "duration_seconds": round(time.time() - STARTED, 3)}
     p = os.path.join(a.outdir, "validation.json")
     with open(p, "w", encoding="utf-8") as f:
         json.dump(out, f, ensure_ascii=False, indent=2)

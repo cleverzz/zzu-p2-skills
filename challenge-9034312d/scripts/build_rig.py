@@ -1,26 +1,38 @@
-#!/usr/bin/env python3
+﻿#!/usr/bin/env python3
 """Build rig/flow/route SVG from rig_structure.json.
 
 Modes:
-  flow:     numbered steps as boxes in appearance order; sequence edges; loop
-            edges (back direction or to earlier step) routed on the right;
-            terminal node when hints.terminal
-  apparatus: delegated to apparatus_lib; distinct instances, explicit port anchors,
-             source-backed insets, and no arrows for unspecified directions
-  route:    phases/steps as horizontal swimlane with milestone diamonds
+  flow:     numbered steps with their source text inside the boxes, main
+            sequence, parallel branches, source-stated recycles and a terminal node
+  apparatus: delegated to apparatus_lib (distinct instances, explicit port anchors,
+            source-backed insets, audited geometry)
+  route:    phases/steps as horizontal stage columns with methods and milestone
+            diamonds; text is wrapped to the real column width
 Every element carries a <!-- src --> comment; real <text>; grouped <g>.
-Also writes rig_layout.json (structure audit: order, loops, dangling).
+Also writes rig_layout.json (structure and geometry audit).
 """
-import argparse, html, json, os, sys, textwrap
+import argparse, html, json, os, re, textwrap, time
 
-from apparatus_lib import render_apparatus
+from apparatus_lib import render_apparatus, text_units, wrap_units
 
-def esc(s): return html.escape(str(s), quote=True)
+STARTED = time.time()
 
-def build_flow(st, pos_of_name):
-    pass  # replaced by main flow below
+
+def esc(value):
+    return html.escape(str(value), quote=True)
+
+
+def has_cjk(value):
+    return bool(re.search(r"[\u4e00-\u9fff]", str(value or "")))
+
+
+def px_width(units, font):
+    """Approximate rendered width: one east-asian unit is half a CJK glyph."""
+    return units * font * 0.5
+
 
 def main():
+    started = time.time()
     ap = argparse.ArgumentParser()
     ap.add_argument("workdir"); ap.add_argument("--outdir", required=True)
     ap.add_argument("--mode", choices=["flow", "apparatus", "route"], default=None)
@@ -28,264 +40,421 @@ def main():
     a = ap.parse_args()
     os.makedirs(a.outdir, exist_ok=True)
     st = json.load(open(os.path.join(a.workdir, "rig_structure.json"), encoding="utf-8"))
+    # An explicit roles map overrides the suffix heuristic after review.
+    for name, role in (st.get("roles") or {}).items():
+        for part in st.get("parts") or []:
+            if part.get("name") != name:
+                continue
+            if role == "material":
+                part["role"], part["kind"] = "material", "stream"
+            elif role == "equipment":
+                part.pop("role", None)
+                if part.get("kind") == "stream":
+                    part["kind"] = "unit"
     mode = a.mode
     if mode is None:
         mode = "flow" if st["steps"] else "apparatus"
     if mode == "apparatus":
         render_apparatus(st, a.outdir, a.title)
         return
-
-    W, H, GX, GY = 230, 76, 90, 105
-    route_phases = []
     if mode == "route":
-        raw_phases = st.get("phases") or [
-            {"id": "phase%d" % (i + 1), "name": "Phase %s" % s["n"], "goal": s["text"],
-             "source": s.get("source", {})} for i, s in enumerate(st["steps"])]
-        for i, phase in enumerate(raw_phases):
-            item = dict(phase)
-            item["id"] = str(item.get("id") or "phase%d" % (i + 1))
-            item["name"] = item.get("name") or "Phase %d" % (i + 1)
-            item["goal"] = item.get("goal") or item.get("text") or ""
-            item["methods"] = item.get("methods") or []
-            if isinstance(item["methods"], str):
-                item["methods"] = [item["methods"]]
-            milestones = item.get("milestones") or ([item["milestone"]] if item.get("milestone") else [])
-            item["milestones"] = [milestones] if isinstance(milestones, str) else milestones
-            route_phases.append(item)
-    node_names, pos = [], {}
+        build_route(st, a)
+        return
+    build_flow(st, a)
 
-    seq_edges = [e for e in st["edges"] if e["kind"] == "sequence"]
-    conn_edges = [e for e in st["edges"] if e["kind"] == "pipe"]
 
-    parallel_groups = []
-    if mode == "flow":
-        order = sorted({s["n"] for s in st["steps"]}) or list(range(1, len(st["steps"]) + 1))
-        name_of = {}
-        for s in st["steps"]:
-            name_of.setdefault(s["n"], f"step{s['n']}")
-        for i, n in enumerate(order):
-            node_names.append((name_of[n], f"步骤 {n}", [s for s in st["steps"] if s["n"] == n][0].get("source", {})))
-        if st["structure_hints"].get("terminal"):
-            node_names.append(("END", "结束/终止", {}))
-        parallel_groups = st.get("parallel_groups") or []
-        group_of = {}
-        for group in parallel_groups:
-            for nm in group:
-                group_of[nm] = group
-        current_y, index = 70, 0
-        while index < len(node_names):
-            nm = node_names[index][0]
-            group = group_of.get(nm)
-            if group:
-                present = [name for name in group if any(name == item[0] for item in node_names)]
-                for gi, name in enumerate(present):
-                    pos[name] = ((gi - (len(present) - 1) / 2.0) * W * 0.9, current_y)
-                index += len(present)
-            else:
-                pos[nm] = (0, current_y)
-                index += 1
-            current_y += GY
-        y_of = {nm: y for nm, (x, y) in pos.items()}
-        parallel_sets = [set(group) for group in parallel_groups if len(group) > 1]
-        parallel_lookup = {name: group for group in parallel_sets for name in group}
-        flow_seq_edges = []
-        for edge in seq_edges:
-            same_group = edge["from"] in parallel_lookup and edge["to"] in parallel_lookup and \
-                parallel_lookup[edge["from"]] is parallel_lookup[edge["to"]]
-            if not same_group:
-                flow_seq_edges.append(edge)
-        ordered_steps = [name for name, _label, _source in node_names if name != "END"]
-        for group in parallel_sets:
-            members = [name for name in ordered_steps if name in group]
-            if not members:
-                continue
-            first = ordered_steps.index(members[0])
-            last = ordered_steps.index(members[-1])
-            previous = ordered_steps[first - 1] if first > 0 else None
-            following = ordered_steps[last + 1] if last + 1 < len(ordered_steps) else None
-            source = next((item[2] for item in node_names if item[0] == members[0]), {})
-            if previous:
-                for member in members:
-                    flow_seq_edges.append({"from": previous, "to": member, "kind": "sequence",
-                                           "direction": "forward", "verb": "parallel branch",
-                                           "inferred": False, "source": source})
-            if following:
-                for member in members:
-                    flow_seq_edges.append({"from": member, "to": following, "kind": "sequence",
-                                           "direction": "forward", "verb": "parallel merge",
-                                           "inferred": False, "source": source})
-        unique_flow_seq, seen_flow_seq = [], set()
-        for edge in flow_seq_edges:
-            key = (edge.get("from"), edge.get("to"), edge.get("kind"))
-            if key not in seen_flow_seq:
-                seen_flow_seq.add(key)
-                unique_flow_seq.append(edge)
-        flow_seq_edges = unique_flow_seq
-        # map pipe connections onto steps via part mentions, then classify loops
-        def steps_mentioning(name):
-            return [nm for nm, label, _ in node_names
-                    if nm != "END" and any(name in s["text"] or name == s["text"]
-                                            for s in st["steps"] if f"step{s['n']}" == nm)]
-        flow_pipe = []
-        for e in conn_edges:
-            fa = steps_mentioning(e["from"]); fb = steps_mentioning(e["to"])
-            if fa and fb and fa[0] != fb[0]:
-                flow_pipe.append({"from": fa[0], "to": fb[0], "kind": "flow",
-                                  "direction": e.get("direction", "unspecified"),
-                                  "verb": e.get("verb"), "inferred": e.get("inferred", False),
-                                  "source": e.get("source", {}), "via": [e["from"], e["to"]]})
-        loop_edges, normal_edges = [], []
-        for e in flow_seq_edges + flow_pipe:
-            if e["from"] in y_of and e["to"] in y_of and y_of[e["to"]] < y_of[e["from"]]:
-                loop_edges.append(e)
-            elif e.get("direction") == "back" and e["from"] in y_of and e["to"] in y_of:
-                loop_edges.append(e)
-            else:
-                normal_edges.append(e)
-    else:
-        count = len(route_phases)
-        for i, phase in enumerate(route_phases):
-            pos[phase["id"]] = ((i - (count - 1) / 2.0) * W, 120)
-        phase_ids = set(pos)
-        normal_edges = [e for e in st["edges"] if e.get("kind") == "depends_on" and
-                        e.get("from") in phase_ids and e.get("to") in phase_ids]
-        if not normal_edges:
-            for left, right in zip(route_phases, route_phases[1:]):
-                normal_edges.append({"from": left["id"], "to": right["id"], "kind": "depends_on",
-                                     "direction": "forward", "verb": "stage order", "inferred": False,
-                                     "source": right.get("source", {})})
-        loop_edges = []
+def build_flow(st, a):
+    """Numbered steps with their text; parallel rows, recycles, terminal node."""
+    FONT, LINE = 13.0, 18.0
+    steps = sorted(st["steps"], key=lambda s: s["n"])
+    # Long protocols are condensed vertically so the page stays inside a printed
+    # text block (A4 text height is about 240 mm) instead of running off the page.
+    compact = len(steps) >= 8
+    gap = 30.0 if compact else 66.0
+    min_box = 50.0 if compact else 62.0
+    parallel_groups = [group for group in (st.get("parallel_groups") or []) if len(group) > 1]
+    group_of = {name: tuple(group) for group in parallel_groups for name in group}
+    terminal = bool(st["structure_hints"].get("terminal"))
+    cjk = has_cjk(" ".join(s["text"] for s in steps))
+    legend_lang = cjk
 
-    maxy = max(y for x, y in pos.values()) + 320 if pos else 400
-    maxx = max(abs(x) for x, y in pos.values()) + 320 if pos else 300
-    w, h = int(2 * maxx), int(maxy + 240)
+    nodes = []          # (name, label, source, lines, width, height)
+    for step in steps:
+        lines = wrap_units(step["text"], 30)
+        width = max(210, 46 + max(px_width(text_units(line), FONT) for line in lines) + 12)
+        if width > 340:
+            lines = wrap_units(step["text"], 46)
+            width = max(210, 46 + max(px_width(text_units(line), FONT) for line in lines) + 12)
+        height = max(min_box, 16 + LINE * len(lines) + 14)
+        nodes.append({"name": "step%d" % step["n"], "label": "步骤 %d" % step["n"],
+                      "text": step["text"], "lines": lines, "source": step.get("source", {}),
+                      "width": width, "height": height, "number": step["n"]})
+    if terminal:
+        nodes.append({"name": "END", "label": "结束 / End", "text": "结束 / End", "lines": ["结束 / End"],
+                      "source": {}, "width": 150, "height": 52, "number": None})
+    by_name = {node["name"]: node for node in nodes}
 
-    s = []
-    s.append(f'<svg xmlns="http://www.w3.org/2000/svg" width="{w}" height="{h}" viewBox="{-int(maxx)} 0 {w} {h}" font-family="Microsoft YaHei, Noto Sans CJK SC, Arial, Helvetica, sans-serif">')
-    s.append('<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0,0 L10,5 L0,10 z" fill="context-stroke"/></marker>'
-             '<marker id="tee2" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="8" markerHeight="8" orient="auto"><path d="M8,1 L8,9" stroke="context-stroke" stroke-width="2"/></marker></defs>')
-    if a.title:
-        s.append(f'<text x="0" y="26" text-anchor="middle" font-size="16" font-weight="bold">{esc(a.title)}</text>')
-
-    # edges
-    s.append('<g id="edges">')
-    def edge_line(x1, y1, x2, y2, e, color="#555", dash=None, marker="arr"):
-        src = e.get("source", {})
-        dm = f' stroke-dasharray="{dash}"' if dash else ""
-        verb = esc(e.get("verb", ""))
-        d = esc(e.get("direction", ""))
-        s.append(f'<!-- src: {esc(src.get("file","?"))}#{src.get("span","?")} kind:{esc(e["kind"])} direction:{d} inferred:{e.get("inferred")} -->')
-        s.append(f'<line x1="{x1:.0f}" y1="{y1:.0f}" x2="{x2:.0f}" y2="{y2:.0f}" stroke="{color}" stroke-width="1.8"{dm} marker-end="url(#{marker})"><title>{verb}</title></line>')
-    for e in normal_edges:
-        if e["from"] in pos and e["to"] in pos:
-            (x1, y1), (x2, y2) = pos[e["from"]], pos[e["to"]]
-            color = "#2166ac" if e.get("direction") == "forward" else "#b2182b" if e.get("direction") == "back" else "#555"
-            if mode == "route":
-                edge_line(x1 + 102, y1 - 20, x2 - 102, y2 - 20, e, color)
-            else:
-                edge_line(x1, y1 + 24 if y2 > y1 else y1 - 24, x2, y2 - 24 if y2 > y1 else y2 + 24, e, color)
-    for e in loop_edges:  # right-side bezier
-        if e["from"] in pos and e["to"] in pos:
-            (x1, y1), (x2, y2) = pos[e["from"]], pos[e["to"]]
-            xmid = max(abs(x1), abs(x2)) + 110
-            src = e.get("source", {})
-            s.append(f'<!-- src: {esc(src.get("file","?"))}#{src.get("span","?")} loop-back -->')
-            s.append(f'<path d="M {x1:.0f} {y1+24:.0f} C {xmid:.0f} {y1+24:.0f}, {xmid:.0f} {y2-24:.0f}, {x2:.0f} {y2-24:.0f}" fill="none" stroke="#b2182b" stroke-width="1.6" stroke-dasharray="6,4" marker-end="url(#arr)"><title>{esc(e.get("verb","回流"))} (loop)</title></path>')
-    s.append('</g>')
-
-    # nodes
-    s.append('<g id="nodes">')
-    if mode == "flow":
-        text_of = {nm: label for nm, label, _ in node_names}
-        src_of = {nm: src for nm, _, src in node_names}
-    else:
-        text_of = {p["id"]: p["name"] for p in route_phases}
-        src_of = {p["id"]: p.get("source", {}) for p in route_phases}
-    route_by_id = {p["id"]: p for p in route_phases}
-    route_overflow = []
-    for nm, (x, y) in pos.items():
-        src = src_of.get(nm, {})
-        label = text_of.get(nm, nm)
-        bw = max(110, len(label) * 9 + 30)
-        s.append(f'<g id="node-{esc(nm)}" class="unit">')
-        s.append(f'<!-- src: {esc(src.get("file","?"))}#{src.get("span","?")} node:{esc(label)} -->')
-        if nm == "END":
-            s.append(f'<rect x="{x-bw/2:.0f}" y="{y-20:.0f}" width="{bw:.0f}" height="40" rx="20" fill="#fee" stroke="#b2182b" stroke-width="1.4"/>')
-        elif mode == "route":
-            phase = route_by_id[nm]
-            all_name_lines = textwrap.wrap(label, width=20) or [label]
-            name_lines = all_name_lines[:3]
-            if len(all_name_lines) > 3:
-                route_overflow.append({"phase": nm, "field": "name"})
-            all_goal_lines = textwrap.wrap("Goal: " + str(phase.get("goal", "")), width=24)
-            goal_lines = all_goal_lines[:3]
-            if len(all_goal_lines) > 3:
-                route_overflow.append({"phase": nm, "field": "goal"})
-            method_lines = []
-            if phase.get("methods"):
-                all_method_lines = textwrap.wrap("Methods: " + "; ".join(map(str, phase["methods"])), width=25)
-                method_lines = all_method_lines[:2]
-                if len(all_method_lines) > 2:
-                    route_overflow.append({"phase": nm, "field": "methods"})
-            milestones = [str(item) for item in (phase.get("milestones") or [])]
-            extra = 16 * max(0, len(name_lines) - 2) + 15 * max(0, len(goal_lines) - 2) + \
-                (14 if method_lines else 0) + 24 * max(0, len(milestones) - 1)
-            s.append(f'<rect x="{x-105:.0f}" y="{y-52:.0f}" width="210" height="{172+extra}" rx="8" fill="#f4f6f8" stroke="#2166ac" stroke-width="1.4"/>')
-            for j, line in enumerate(name_lines):
-                s.append(f'<text x="{x:.0f}" y="{y-30+16*j:.0f}" text-anchor="middle" font-size="13" font-weight="bold">{esc(line)}</text>')
-            goal_y = y + 5 + 16 * max(0, len(name_lines) - 2)
-            for j, line in enumerate(goal_lines):
-                s.append(f'<text x="{x-94:.0f}" y="{goal_y+15*j:.0f}" font-size="11">{esc(line)}</text>')
-            method_y = y + 53 + 16 * max(0, len(name_lines) - 2) + 15 * max(0, len(goal_lines) - 2)
-            for j, line in enumerate(method_lines):
-                s.append(f'<text x="{x-94:.0f}" y="{method_y+14*j:.0f}" font-size="10" fill="#586675">{esc(line)}</text>')
-            if milestones:
-                milestone_y = y + 86 + extra - 24 * max(0, len(milestones) - 1)
-                for milestone_index, milestone_text in enumerate(milestones):
-                    current_y = milestone_y + milestone_index * 24
-                    s.append(f'<path d="M {x:.0f} {current_y-8:.0f} L {x+8:.0f} {current_y:.0f} L {x:.0f} {current_y+8:.0f} L {x-8:.0f} {current_y:.0f} z" fill="#e08214"/>')
-                    milestone_lines = textwrap.wrap(milestone_text, width=22)
-                    if len(milestone_lines) > 1:
-                        route_overflow.append({"phase": nm, "field": "milestone", "index": milestone_index})
-                    s.append(f'<text x="{x+16:.0f}" y="{current_y+4:.0f}" font-size="10">{esc(milestone_lines[0] if milestone_lines else milestone_text)}</text>')
+    # Vertical placement: parallel members share a row.
+    positions = {}
+    cursor = 70.0
+    index = 0
+    while index < len(nodes):
+        node = nodes[index]
+        group = group_of.get(node["name"])
+        block = nodes[index:index + len(group)] if group else []
+        contiguous = bool(block) and all(item["name"] in group for item in block)
+        if contiguous and len(block) > 1:
+            members = block
+            total = sum(item["width"] for item in members) + 28 * (len(members) - 1)
+            left = -total / 2.0
+            for item in members:
+                positions[item["name"]] = [left + item["width"] / 2.0, cursor]
+                left += item["width"] + 28
+            cursor += max(item["height"] for item in members) + gap
+            index += len(members)
         else:
-            s.append(f'<rect x="{x-bw/2:.0f}" y="{y-22:.0f}" width="{bw:.0f}" height="44" rx="6" fill="#f4f6f8" stroke="#333" stroke-width="1.2"/>')
-        if mode != "route":
-            s.append(f'<text x="{x:.0f}" y="{y+5:.0f}" text-anchor="middle" font-size="13">{esc(label)}</text>')
-        s.append('</g>')
-    s.append('</g>')
+            # A group whose members are not adjacent is kept as separate rows so no
+            # step silently disappears from the figure.
+            positions[node["name"]] = [0.0, cursor]
+            cursor += node["height"] + gap
+            index += 1
 
-    # legend
-    s.append(f'<g id="legend" transform="translate(0,{int(maxy)+40})"><rect x="-220" y="-18" width="440" height="96" fill="white" stroke="#bbb"/>')
-    s.append('<text x="0" y="0" text-anchor="middle" font-size="12" font-weight="bold">Legend</text>')
-    if mode == "route":
-        s.append('<line x1="-190" y1="20" x2="-150" y2="20" stroke="#2166ac" stroke-width="2" marker-end="url(#arr)"/><text x="-135" y="24" font-size="11">stage dependency / appearance order</text>')
-        s.append('<path d="M -170 36 L -160 46 L -170 56 L -180 46 z" fill="#e08214"/><text x="-135" y="50" font-size="11">source-backed milestone (only when stated)</text>')
-        s.append('<text x="-190" y="70" font-size="11">Stage goals and methods retain their source spans in rig_structure.json.</text>')
-    else:
-        s.append('<line x1="-190" y1="18" x2="-150" y2="18" stroke="#2166ac" stroke-width="2" marker-end="url(#arr)"/><text x="-135" y="22" font-size="11">forward flow / sequence</text>')
-        s.append('<line x1="-190" y1="40" x2="-150" y2="40" stroke="#b2182b" stroke-width="2" stroke-dasharray="6,4" marker-end="url(#arr)"/><text x="-135" y="44" font-size="11">recycle / loop back</text>')
-        s.append('<line x1="-190" y1="62" x2="-150" y2="62" stroke="#555" stroke-width="2" marker-end="url(#arr)"/><text x="-135" y="66" font-size="11">connection (direction unspecified)</text>')
-    s.append('</g></svg>')
+    top_of = {name: pos[1] for name, pos in positions.items()}
+    bottom_of = {name: pos[1] + by_name[name]["height"] for name, pos in positions.items()}
 
-    with open(os.path.join(a.outdir, "rig.svg"), "w", encoding="utf-8") as f:
-        f.write("\n".join(s))
-    audit = {"mode": mode,
-             "step_numbers": [s2["n"] for s2 in st["steps"]],
-             "loop_edges": [(e["from"], e["to"]) for e in loop_edges],
-             "parallel_groups": parallel_groups,
+    seq_edges = [e for e in st["edges"] if e["kind"] == "sequence" and
+                 e["from"] in by_name and e["to"] in by_name]
+    forward, loops = [], []
+    for edge in seq_edges:
+        if edge.get("direction") == "back" or top_of[edge["to"]] < top_of[edge["from"]]:
+            loops.append(edge)
+        else:
+            same_group = group_of.get(edge["from"]) and group_of.get(edge["from"]) == group_of.get(edge["to"])
+            if same_group:
+                continue
+            forward.append(edge)
+    # Branch from the step before a group and merge into the step after it.
+    ordered_names = [node["name"] for node in nodes if node["name"] != "END"]
+    for group in parallel_groups:
+        members = [name for name in ordered_names if name in group]
+        if not members:
+            continue
+        first = ordered_names.index(members[0])
+        last = ordered_names.index(members[-1])
+        if last - first + 1 != len(members):
+            # Non-adjacent members would need invented merge edges; leave them as
+            # separate rows and let the Agent re-check the group.
+            continue
+        previous = ordered_names[first - 1] if first > 0 else None
+        following = ordered_names[last + 1] if last + 1 < len(ordered_names) else None
+        if previous:
+            for member in members:
+                forward.append({"from": previous, "to": member, "kind": "sequence",
+                                "direction": "forward", "verb": "parallel branch",
+                                "source": by_name[member]["source"]})
+        if following:
+            for member in members:
+                forward.append({"from": member, "to": following, "kind": "sequence",
+                                "direction": "forward", "verb": "parallel merge",
+                                "source": by_name[member]["source"]})
+    # Terminal node receives every leaf step.
+    if terminal:
+        targets = {edge["to"] for edge in forward}
+        leaves = [name for name in ordered_names if name not in targets]
+        if not leaves:
+            leaves = [ordered_names[-1]] if ordered_names else []
+        for leaf in leaves:
+            forward.append({"from": leaf, "to": "END", "kind": "sequence",
+                            "direction": "forward", "verb": "termination",
+                            "source": by_name[leaf]["source"]})
+
+    unique, seen = [], set()
+    for edge in forward:
+        key = (edge["from"], edge["to"])
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(edge)
+    forward = unique
+
+    max_right = max(pos[0] + by_name[name]["width"] / 2 for name, pos in positions.items())
+    min_left = min(pos[0] - by_name[name]["width"] / 2 for name, pos in positions.items())
+    loop_channel = max_right + 40
+    width = int(max_right - min_left + 200 + 46 * max(1, len(loops)))
+    height = int(cursor + 150)
+    margin = int(-min_left + 60)
+
+    svg = ['<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%d 0 %d %d" '
+           'font-family="Microsoft YaHei, Noto Sans CJK SC, Arial, Helvetica, sans-serif">' %
+           (width, height, -margin, width, height)]
+    svg.append('<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" '
+               'markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2166ac"/></marker>'
+               '<marker id="arr-back" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" '
+               'markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#b2182b"/></marker></defs>')
+    if a.title:
+        svg.append('<text x="0" y="26" text-anchor="middle" font-size="17" font-weight="bold">%s</text>' % esc(a.title))
+
+    svg.append('<g id="edges">')
+    for edge in forward:
+        source, target = by_name[edge["from"]], by_name[edge["to"]]
+        x1, y1 = positions[edge["from"]][0], bottom_of[edge["from"]]
+        x2, y2 = positions[edge["to"]][0], top_of[edge["to"]]
+        if abs(x1 - x2) < 1:
+            points = [(x1, y1), (x2, y2)]
+        else:
+            mid = (y1 + y2) / 2
+            points = [(x1, y1), (x1, mid), (x2, mid), (x2, y2)]
+        d = "M " + " L ".join("%.1f %.1f" % point for point in points)
+        src = edge.get("source", {})
+        svg.append('<!-- src: %s#%s kind:sequence %s -->' % (esc(src.get("file", "?")),
+                                                            esc(src.get("span", "?")), esc(edge.get("verb", ""))))
+        svg.append('<path d="%s" fill="none" stroke="#2166ac" stroke-width="1.8" marker-end="url(#arr)">'
+                   '<title>%s → %s</title></path>' % (d, esc(source["label"]), esc(target["label"])))
+    for index, edge in enumerate(loops):
+        source, target = by_name[edge["from"]], by_name[edge["to"]]
+        channel = loop_channel + 26 * index
+        x1, y1 = positions[edge["from"]][0] + source["width"] / 2, positions[edge["from"]][1] + source["height"] / 2
+        x2, y2 = positions[edge["to"]][0] + target["width"] / 2, positions[edge["to"]][1] + target["height"] / 2
+        d = "M %.1f %.1f L %.1f %.1f L %.1f %.1f L %.1f %.1f" % (x1, y1, channel, y1, channel, y2, x2, y2)
+        src = edge.get("source", {})
+        svg.append('<!-- src: %s#%s loop-back -->' % (esc(src.get("file", "?")), esc(src.get("span", "?"))))
+        svg.append('<path d="%s" fill="none" stroke="#b2182b" stroke-width="1.6" stroke-dasharray="6,4" '
+                   'marker-end="url(#arr-back)"><title>%s</title></path>' %
+                   (d, esc(edge.get("verb") or "recycle")))
+        label = "回流 / recycle" if legend_lang else "recycle"
+        svg.append('<text x="%.1f" y="%.1f" font-size="12" fill="#b2182b">%s</text>' %
+                   (channel + 6, (y1 + y2) / 2, esc(label)))
+    svg.append('</g>')
+
+    svg.append('<g id="nodes">')
+    for node in nodes:
+        x, y = positions[node["name"]]
+        left, top = x - node["width"] / 2, y
+        src = node["source"]
+        svg.append('<g id="node-%s" class="flow-step">' % esc(node["name"]))
+        svg.append('<!-- src: %s#%s node:%s -->' % (esc(src.get("file", "?")), esc(src.get("span", "?")),
+                                                    esc(node["text"])))
+        if node["name"] == "END":
+            svg.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="%.1f" fill="#fee" '
+                       'stroke="#b2182b" stroke-width="1.4"/>' % (left, top, node["width"], node["height"],
+                                                                  node["height"] / 2))
+            svg.append('<text x="%.1f" y="%.1f" text-anchor="middle" font-size="13">%s</text>' %
+                       (x, top + node["height"] / 2 + 5, esc(node["text"])))
+        else:
+            svg.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="8" fill="#f4f6f8" '
+                       'stroke="#334e5c" stroke-width="1.3"/>' % (left, top, node["width"], node["height"]))
+            svg.append('<circle cx="%.1f" cy="%.1f" r="12" fill="#2166ac"/>' % (left + 20, top + 22))
+            svg.append('<text x="%.1f" y="%.1f" text-anchor="middle" font-size="13" fill="white" '
+                       'font-weight="bold">%d</text>' % (left + 20, top + 27, node["number"]))
+            for index, line in enumerate(node["lines"]):
+                svg.append('<text x="%.1f" y="%.1f" font-size="%.0f">%s</text>' %
+                           (left + 40, top + 26 + index * LINE, FONT, esc(line)))
+        svg.append('</g>')
+    svg.append('</g>')
+
+    legend_y = cursor + 10
+    entries = [("sequence", "主序列 / main sequence (numbering follows the source)")]
+    if parallel_groups:
+        entries.append(("parallel", "并行支路 / parallel branch (stated in source)"))
+    if loops:
+        entries.append(("loop", "回流 / recycle to an earlier step"))
+    if terminal:
+        entries.append(("terminal", "终止 / termination when the source states it"))
+    svg.append('<g id="legend" transform="translate(%d,%.1f)">' % (-margin + 30, legend_y))
+    svg.append('<rect x="0" y="-18" width="470" height="%d" fill="white" stroke="#bbb"/>' %
+               (24 + 22 * len(entries)))
+    svg.append('<text x="14" y="0" font-size="12" font-weight="bold">图例 / Legend</text>')
+    for index, (kind, text) in enumerate(entries):
+        row = 20 + index * 22
+        if kind in ("sequence", "parallel"):
+            svg.append('<line x1="14" y1="%d" x2="54" y2="%d" stroke="#2166ac" stroke-width="2" '
+                       'marker-end="url(#arr)"/>' % (row, row))
+            svg.append('<text x="64" y="%d" font-size="11">%s</text>' % (row + 4, esc(text)))
+        elif kind == "loop":
+            svg.append('<line x1="14" y1="%d" x2="54" y2="%d" stroke="#b2182b" stroke-width="2" '
+                       'stroke-dasharray="6,4" marker-end="url(#arr-back)"/>' % (row, row))
+            svg.append('<text x="64" y="%d" font-size="11">%s</text>' % (row + 4, esc(text)))
+        else:
+            svg.append('<rect x="20" y="%d" width="28" height="16" rx="8" fill="#fee" stroke="#b2182b"/>' %
+                       (row - 6))
+            svg.append('<text x="64" y="%d" font-size="11">%s</text>' % (row + 4, esc(text)))
+    svg.append('</g></svg>')
+
+    with open(os.path.join(a.outdir, "rig.svg"), "w", encoding="utf-8") as handle:
+        handle.write("\n".join(svg))
+    audit = {"mode": "flow",
+             "step_numbers": [s["n"] for s in steps],
+             "step_text_rendered": all(node["lines"] for node in nodes if node["name"] != "END"),
+             "steps_rendered": sum(1 for name in positions if name.startswith("step")),
+             "loop_edges": [[e["from"], e["to"]] for e in loops],
+             "parallel_groups": [list(group) for group in parallel_groups],
              "parallel_layout": bool(parallel_groups),
-             "positions": pos,
-             "route_layout": "stage_columns_with_source_backed_milestones" if mode == "route" else None,
+             "positions": {name: [round(value, 1) for value in pos] for name, pos in positions.items()},
+             "node_boxes": {name: {"x": positions[name][0], "y": positions[name][1],
+                                   "width": by_name[name]["width"], "height": by_name[name]["height"]}
+                            for name in positions},
+             "route_layout": None, "route_phases": [], "missing_milestones": [], "route_overflow": [],
+             "n_nodes": len(positions), "n_edges": len(forward) + len(loops),
+             "duration_seconds": round(time.time() - STARTED, 3)}
+    with open(os.path.join(a.outdir, "rig_layout.json"), "w", encoding="utf-8") as handle:
+        json.dump(audit, handle, ensure_ascii=False, indent=2)
+    print("wrote rig.svg mode=flow nodes=%d forward=%d loops=%d" % (len(positions), len(forward), len(loops)))
+
+
+def build_route(st, a):
+    """Stage columns with the stage objective, methods and milestone diamonds."""
+    cjk = has_cjk(" ".join(str(p.get("name", "")) + " ".join(p.get("methods") or []) +
+                          " ".join(p.get("milestones") or []) for p in st.get("phases", [])))
+    method_prefix = "方法：" if cjk else "Methods: "
+    phases = []
+    raw = st.get("phases") or [
+        {"id": "phase%d" % (i + 1), "name": "阶段 %s" % s["n"], "goal": s["text"],
+         "methods": [], "milestones": [], "source": s.get("source", {})}
+        for i, s in enumerate(st["steps"])]
+    for index, phase in enumerate(raw):
+        item = dict(phase)
+        item["id"] = str(item.get("id") or "phase%d" % (index + 1))
+        item["name"] = str(item.get("name") or item.get("goal") or "阶段 %d" % (index + 1))
+        item["goal"] = str(item.get("goal") or "")
+        methods = item.get("methods") or []
+        item["methods"] = [methods] if isinstance(methods, str) else list(methods)
+        milestones = item.get("milestones") or ([item["milestone"]] if item.get("milestone") else [])
+        item["milestones"] = [milestones] if isinstance(milestones, str) else list(milestones)
+        phases.append(item)
+
+    BOX_W, GAP = 168, 32
+    name_lines = {p["id"]: wrap_units(p["name"], 23) for p in phases}
+    method_lines = {}
+    for phase in phases:
+        lines = []
+        for method in phase["methods"]:
+            lines.extend(wrap_units(method_prefix + str(method), 24))
+        method_lines[phase["id"]] = lines
+    milestone_lines = {p["id"]: [wrap_units(str(m), 24) for m in p["milestones"]] for p in phases}
+
+    overflow = []
+    heights = {}
+    for phase in phases:
+        name_h = 21 * len(name_lines[phase["id"]])
+        method_h = 17 * len(method_lines[phase["id"]]) + (10 if method_lines[phase["id"]] else 0)
+        milestone_h = sum(18 * len(lines) for lines in milestone_lines[phase["id"]])
+        height = 22 + name_h + 10 + method_h + (12 + milestone_h if milestone_h else 0) + 18
+        heights[phase["id"]] = height
+        if len(name_lines[phase["id"]]) > 3 or len(method_lines[phase["id"]]) > 10 or \
+                len(milestone_lines[phase["id"]]) > 6:
+            overflow.append({"phase": phase["id"], "columns": len(name_lines[phase["id"]])})
+    total_w = len(phases) * BOX_W + max(0, len(phases) - 1) * GAP
+    left = -total_w / 2.0
+    positions = {}
+    for index, phase in enumerate(phases):
+        positions[phase["id"]] = [left + BOX_W / 2.0, 120.0]
+        left += BOX_W + GAP
+
+    top = 120.0
+    max_bottom = max([top + heights[p["id"]] for p in phases] + [top + 200])
+    edges = [e for e in st["edges"] if e.get("kind") == "depends_on" and
+             e.get("from") in positions and e.get("to") in positions]
+    if not edges:
+        for left_phase, right_phase in zip(phases, phases[1:]):
+            edges.append({"from": left_phase["id"], "to": right_phase["id"], "kind": "depends_on",
+                          "direction": "forward", "verb": "stage order", "inferred": False,
+                          "source": right_phase.get("source", {})})
+    width = int(total_w + 140)
+    height = int(max_bottom + 200)
+    svg = ['<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%d 0 %d %d" '
+           'font-family="Microsoft YaHei, Noto Sans CJK SC, Arial, Helvetica, sans-serif">' %
+           (width, height, int(-total_w / 2 - 70), width, height)]
+    svg.append('<defs><marker id="arr" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" '
+               'markerHeight="7" orient="auto"><path d="M0,0 L10,5 L0,10 z" fill="#2166ac"/></marker></defs>')
+    if a.title:
+        svg.append('<text x="0" y="40" text-anchor="middle" font-size="18" font-weight="bold">%s</text>' % esc(a.title))
+
+    order = {phase["id"]: index for index, phase in enumerate(phases)}
+    svg.append('<g id="edges">')
+    for index, edge in enumerate(edges):
+        source, target = positions[edge["from"]], positions[edge["to"]]
+        step = abs(order[edge["from"]] - order[edge["to"]])
+        ylink = top + 24
+        if step == 1:
+            x1 = source[0] + BOX_W / 2
+            x2 = target[0] - BOX_W / 2
+            points = [(x1, ylink), (x2, ylink)]
+        else:
+            corridor = top - 34 - 16 * index
+            x1 = source[0] + BOX_W / 2 - 20
+            x2 = target[0] - BOX_W / 2 + 20
+            points = [(x1, top), (x1, corridor), (x2, corridor), (x2, top)]
+        d = "M " + " L ".join("%.1f %.1f" % point for point in points)
+        src = edge.get("source", {})
+        svg.append('<!-- src: %s#%s depends_on -->' % (esc(src.get("file", "?")), esc(src.get("span", "?"))))
+        svg.append('<path d="%s" fill="none" stroke="#2166ac" stroke-width="1.8" marker-end="url(#arr)">'
+                   '<title>%s</title></path>' % (d, esc(edge.get("verb", "stage order"))))
+    svg.append('</g>')
+
+    svg.append('<g id="nodes">')
+    for phase in phases:
+        x, y = positions[phase["id"]]
+        box_left, box_top = x - BOX_W / 2, y
+        text_y = box_top + 22
+        src = phase.get("source", {})
+        svg.append('<g id="node-%s" class="route-stage">' % esc(phase["id"]))
+        svg.append('<!-- src: %s#%s stage:%s -->' % (esc(src.get("file", "?")), esc(src.get("span", "?")),
+                                                     esc(phase["name"])))
+        svg.append('<rect x="%.1f" y="%.1f" width="%d" height="%.1f" rx="10" fill="#f4f7fa" '
+                   'stroke="#2166ac" stroke-width="1.5"/>' % (box_left, box_top, BOX_W, heights[phase["id"]]))
+        for line in name_lines[phase["id"]]:
+            svg.append('<text x="%.1f" y="%.1f" font-size="14" font-weight="bold">%s</text>' %
+                       (box_left + 12, text_y, esc(line)))
+            text_y += 20
+        text_y += 4
+        for line in method_lines[phase["id"]]:
+            svg.append('<text x="%.1f" y="%.1f" font-size="13" fill="#33474f">%s</text>' %
+                       (box_left + 12, text_y, esc(line)))
+            text_y += 17
+        if milestone_lines[phase["id"]]:
+            text_y += 14
+            svg.append('<line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="#d8c4a8" stroke-width="1"/>' %
+                       (box_left + 10, text_y - 12, box_left + BOX_W - 10, text_y - 12))
+            for lines in milestone_lines[phase["id"]]:
+                svg.append('<path d="M %.1f %.1f L %.1f %.1f L %.1f %.1f L %.1f %.1f z" fill="#e08214"/>' %
+                           (box_left + 16, text_y - 5, box_left + 22, text_y, box_left + 16, text_y + 5,
+                            box_left + 10, text_y))
+                for offset, line in enumerate(lines):
+                    svg.append('<text x="%.1f" y="%.1f" font-size="13">%s</text>' %
+                               (box_left + 28, text_y + offset * 16, esc(line)))
+                text_y += 18 * len(lines)
+        svg.append('</g>')
+    svg.append('</g>')
+
+    legend_y = max_bottom + 40
+    svg.append('<g id="legend" transform="translate(%d,%.1f)">' % (int(-total_w / 2), legend_y))
+    svg.append('<rect x="0" y="0" width="520" height="86" fill="white" stroke="#bbb"/>')
+    svg.append('<text x="14" y="20" font-size="13" font-weight="bold">图例 / Legend</text>')
+    svg.append('<line x1="14" y1="40" x2="54" y2="40" stroke="#2166ac" stroke-width="2" marker-end="url(#arr)"/>')
+    svg.append('<text x="64" y="44" font-size="13">阶段推进 / source-stated stage progression</text>')
+    svg.append('<path d="M 20 58 L 26 64 L 20 70 L 14 64 z" fill="#e08214"/>')
+    svg.append('<text x="64" y="68" font-size="13">里程碑 / milestone (only when stated in the source)</text>')
+    svg.append('</g></svg>')
+
+    with open(os.path.join(a.outdir, "rig.svg"), "w", encoding="utf-8") as handle:
+        handle.write("\n".join(svg))
+    audit = {"mode": "route",
+             "step_numbers": [s["n"] for s in st.get("steps", [])],
+             "loop_edges": [], "parallel_groups": [], "parallel_layout": False,
+             "positions": {pid: [round(value, 1) for value in pos] for pid, pos in positions.items()},
+             "route_layout": "stage_columns_width_aware_text",
              "route_phases": [{"id": p["id"], "name": p["name"], "goal": p["goal"],
                                "methods": p["methods"], "milestones": p["milestones"],
-                               "source": p.get("source", {})} for p in route_phases],
-             "missing_milestones": [p["id"] for p in route_phases if not p.get("milestones")],
-             "route_overflow": route_overflow,
-             "n_nodes": len(pos), "n_edges": len(normal_edges) + len(loop_edges)}
-    with open(os.path.join(a.outdir, "rig_layout.json"), "w", encoding="utf-8") as f:
-        json.dump(audit, f, ensure_ascii=False, indent=2)
-    print(f"wrote rig.svg mode={mode} nodes={len(pos)} loops={len(loop_edges)}")
+                               "source": p.get("source", {})} for p in phases],
+             "missing_milestones": [p["id"] for p in phases if not p["milestones"]],
+             "route_overflow": overflow,
+             "n_nodes": len(positions), "n_edges": len(edges),
+             "duration_seconds": round(time.time() - STARTED, 3)}
+    with open(os.path.join(a.outdir, "rig_layout.json"), "w", encoding="utf-8") as handle:
+        json.dump(audit, handle, ensure_ascii=False, indent=2)
+    print("wrote rig.svg mode=route stages=%d edges=%d overflow=%d" %
+          (len(positions), len(edges), len(overflow)))
+
 
 if __name__ == "__main__":
     main()
