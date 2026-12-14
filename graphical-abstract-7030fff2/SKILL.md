@@ -28,7 +28,7 @@ python3 "$SKILL_DIR/scripts/extract_abstract.py" /app/work --materials /input
 
 - 四个 `panels` 分别承担 problem/methods/results/conclusion。每面板最多选 4 条 `selected=true` 的短主张；删去背景常识、其他图机制和支撑性细节。缺任一要素会使结果 partial，不能编造补齐。
 - 将长句改成图上可读的短句，但保留原主张、条件、术语、全部数值和单位；来源 `source={file,span:[start,end]}` 不得因改写而删除。结果面板优先核心证据，结论不得强于原文。
-- 图间箭头只表示阅读顺序；只有原文明确因果时才在主张中写因果。装饰图形不代表数量，真实数据编码必须另附来源与图例。
+- 图间箭头只表示阅读顺序；只有原文明确因果时才在主张中写因果。每个面板除文字外还必须有可编辑视觉组：研究对象、实验流程、核心证据和结论范围。`increased/decreased N%` 以 `control=100` 的相对柱状图表达，处理值严格为100±N，不能画成绝对测量值或编造时间点；其他图标不代表数量。画布按真实视觉区和卡片高度自动增高，最小字号不因内容增多而压缩。
 - 标题写入 `title`。确认范围、四要素、来源和不确定性后设 `reviewed=true`，在 `change_records` 记录取舍与修改。
 
 ```bash
@@ -58,7 +58,7 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 
 - `graphical_abstract.svg/png/pdf`：分层真文字源文件和真实导出预览。
 - `abstract_spec.json`、`provenance.json`：四面板主张、来源、版本、复核和修改记录。
-- `graphical_abstract_layout.json`、`graphical_abstract.export_report.json`、`validation.json`：面板/文字边界、溢出、导出参数和逐项检查。
+- `graphical_abstract_layout.json`、`graphical_abstract.export_report.json`、`validation.json`：面板/文字边界、视觉组、相对柱状图来源与数值、溢出、导出参数和逐项检查。`visual_encoding` 检查四类图元与相对值；`source_anchor_integrity` 对选中claim执行实际材料 `file/span` 回读和来源SHA-256校验，短句可改写但所有数字必须有来源。
 - `result.json`：真实 `case_id/status/main_result/editable_source/exports/mapping/sources/uncertainty/change_records` 及原 `output_contract` 全字段。
 
-核心脚本只需 Python 3 标准库。PDF 文本用 `pdftotext`，后备 `pypdf/PyPDF2`；渲染优先 `cairosvg/rsvg-convert/Inkscape`，ImageMagick PDF 后备必须标 `vector_verified=false`。材料缺失、范围不明、文字过多、字体或导出失败分别记录，不伪造 complete。最小示意见 `resources/example_minimal.md`，不是正式案例答案。
+核心脚本只需 Python 3 标准库。PDF 文本用 `pdftotext`，后备 `pypdf/PyPDF2`；渲染优先 `cairosvg/rsvg-convert/Inkscape`，也可用无头 Chromium（`SKILL_BROWSER` 可指定）输出矢量、字体内嵌的 PDF，并检查字体程序、位图、文本可选择、MediaBox和A4高度。ImageMagick PDF 后备必须标 `vector_verified=false`。材料缺失、范围不明、文字过多、字体或导出失败分别记录，不伪造 complete。最小示意见 `resources/example_minimal.md`，不是正式案例答案。
