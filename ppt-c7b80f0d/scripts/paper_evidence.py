@@ -56,7 +56,10 @@ def assess(spec, summary, records, figures, materials, edit):
         for item in evidence:
             linked.append({'file':item.get('file'),'span':item.get('span'),'location':source_location(item,records),
                            'role':item.get('role'),'attribution':'prior-work' if PRIOR.search(item.get('quote') or '') else 'paper'})
-        page={'slide':i,'role':slide.get('role'),'claim':slide.get('title'),'evidence':linked}
+        from claim_pairs import match
+        conflicts, bindings = match(slide)
+        issues.extend(prefix+reason for reason in conflicts)
+        page={'slide':i,'role':slide.get('role'),'claim':slide.get('title'),'evidence':linked,'clause_bindings':bindings}
         image=slide.get('image') or {}
         keys=refs(image.get('label') or image.get('name'))
         if keys:

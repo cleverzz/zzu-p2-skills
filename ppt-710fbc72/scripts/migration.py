@@ -1,6 +1,7 @@
 from collections import Counter
 import hashlib
 import math
+import re
 import os
 from pathlib import Path
 import xml.etree.ElementTree as ET
@@ -19,17 +20,41 @@ def add_objects(slide, layout, master, number, entries, rels, overrides):
         position = 'full'
     if any(p.get('sha256') != sha(p['path']) for p in pics):
         raise ValueError('one or more extracted pictures differ from the source deck')
-    x,y,w,h = _image_region(position,layout,master)
-    cols = 2 if count > 1 else 1
-    rows = math.ceil(count / cols)
     gap = 12*PT
-    cw,ch = (w-gap*(cols-1))//cols,(h-gap*(rows-1))//rows
+    trials = []
+    vertical = any(re.search(r'position: (top|bottom|上|下)',p.get('basis',''),re.I) for p in pics)
+    choices = ['right','bottom'] if slide.get('bullets') else ['full']
+    for pos in choices:
+        x,y,w,h = _image_region(pos,layout,master)
+        cols = 1 if vertical or count==1 else 2
+        rows = math.ceil(count / cols)
+        cw,ch = (w-gap*(cols-1))//cols,(h-gap*(rows-1))//rows
+        if min(cw,ch) <= 0:
+            continue
+        candidate = dict(slide,image=dict(slide.get('image') or {},position=pos))
+        _,estimated = slide_xml(candidate,layout,master,'reserve',None,number)
+        pt = (estimated.get('body') or {}).get('pt',24)
+        sizes = [image_box(p['path'], (0,0,cw,ch),p)[2:] for p in pics]
+        dense = any(ch < 22*PT*len(ET.fromstring(t).findall(A+'tr')) for t in tables)
+        area = min([a*b for a,b in sizes] or [cw*ch])
+        score = (not estimated['overflow'] and not dense, pt>=18, area, pt)
+        trials.append((score,pos,(x,y,cw,ch,cols)))
+    if not trials:
+        raise ValueError('No usable target region for figures or tables')
+    _,position,(x,y,cw,ch,cols) = max(trials,key=lambda v:v[0])
+    slots = list(range(count))
+    if len(pics)==2 and not tables and all(item.get('center') for item in pics):
+        if pics[0]['center'][int(vertical)] > pics[1]['center'][int(vertical)]:
+            slots.reverse()
     def cell(j):
+        j=slots[j]
         return x+(cw+gap)*(j%cols),y+(ch+gap)*(j//cols),cw,ch
     image = dict(slide.get('image') or {}, position=position)
     xml, fit = slide_xml(dict(slide,image=image),layout,master,'rId2' if pics else 'reserve',None,number)
     shapes = []
     fit['objects'] = []
+    fit['selected_position'] = position
+    fit['layout_trials'] = [{'position':pos,'fits':score[0],'body_pt':score[3],'minimum_area_emu2':score[2]} for score,pos,_ in trials]
     for j,item in enumerate(pics):
         path = Path(item['path'])
         rid = 'rId2'

@@ -391,7 +391,12 @@ def slide_xml(slide, layout, master_ph, image_rel=None, image_box=None, number=1
         box = layout_box(layout, master_ph, ptype, idx)
         position = (slide.get("image") or {}).get("position", "right")
         if image_rel and position != "full":
+            original_box = box
             box = _shrink_for_image(box, position)
+            if position == 'bottom':
+                boundary = _image_region(position,layout,master_ph)[1]
+                box = (box[0],box[1],box[2],min(box[3],boundary-original_box[1]-8*PT))
+        box = slide.get('_text_region') or box
         size, lines, over = fit_paragraphs(bullets, box, BODY_SIZES)
         fit["body"] = {"pt": size, "lines": lines, "box_pt": [round(box_pt(box)[0], 1), round(box_pt(box)[1], 1)]}
         if over:
@@ -580,6 +585,8 @@ def build(template, spec, out, materials):
                       {"Id": rid, "Type": REL_SLIDE, "Target": "slides/slide%d.xml" % index})
 
         layout = pick_layout(layouts, slide.get("role"), slide.get("layout"))
+        from delivery_design import split_layout, style_content
+        slide,layout = split_layout(slide,layouts,layout)
         master_ph = layout['geometry']
         slide_rels = [("rId1", R + "/slideLayout", layout["target"])]
         image_rel = None
@@ -612,8 +619,13 @@ def build(template, spec, out, materials):
         if slide.get('tables') or len(slide.get('pictures', [])) > 1:
             from migration import add_objects
             slide_xml_str, fit_info = add_objects(slide, layout, master_ph, index, entries, slide_rels, overrides)
+        elif image_rel:
+            from visual_fit import place
+            slide_xml_str, fit_info = place(slide,layout,master_ph,image_rel,box,index,source)
         else:
             slide_xml_str, fit_info = slide_xml(slide, layout, master_ph, image_rel, box, index)
+        if not spec.get('adaptation_mode'):
+            slide_xml_str = style_content(slide_xml_str,slide,fit_info)
         slide_rels.append(("rId3", R + "/notesSlide", "../notesSlides/notesSlide%d.xml" % index))
         entries["ppt/slides/slide%d.xml" % index] = slide_xml_str.encode("utf-8")
         entries["ppt/slides/_rels/slide%d.xml.rels" % index] = relationships(slide_rels).encode("utf-8")
@@ -625,7 +637,7 @@ def build(template, spec, out, materials):
             set_content_override(overrides, "/" + part, content)
         info = {"number": index, "role": slide.get("role"), "layout": layout["name"],
                 'layout_part':layout['part'], 'master_part':layout['master'],
-                "bullets": len(slide.get("bullets") or []), "image": bool(image_rel),
+                "bullets": len(slide.get("bullets") or [])+len(slide.get("bullets_right") or []), "image": bool(image_rel),
                 "font_pt": (fit_info.get("body") or {}).get("pt"), "fit": fit_info}
         report_slides.append(info)
 

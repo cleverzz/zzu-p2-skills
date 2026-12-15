@@ -34,10 +34,28 @@ def bind(pictures, text):
         if len(candidates) == 1:
             pic.update(label=candidates[0], basis='source picture metadata')
             available.remove(candidates[0])
-    pending = [pic for pic in pictures if not pic.get('label')]
-    if available and len(available) == len(pending):
-        for pic, label in zip(pending, available):
-            pic.update(label=label, basis='unique reference' if len(pictures)==1 else 'source order; verify visually')
+    if len(pictures) == 2 and all(p.get('center') for p in pictures):
+        directions = {'left':(0,0),'左':(0,0),'right':(0,1),'右':(0,1),
+                      'top':(1,0),'上':(1,0),'bottom':(1,1),'下':(1,1)}
+        for m in re.finditer(r'((?:figure|fig\.?|图)\s*0*\d+[a-z]?)\s*[(（]\s*(left|right|top|bottom|左|右|上|下)(?:图|侧| panel)?\s*[)）]', text,re.I):
+            ref = labels(m[1])[0]
+            axis,which = directions[m[2].lower()]
+            ordered = sorted(pictures, key=lambda p:p['center'][axis])
+            candidate = ordered[which]
+            if abs(ordered[0]['center'][axis]-ordered[1]['center'][axis]) < 91440:
+                continue
+            if candidate.get('label') not in (None,ref) or (ref not in available and candidate.get('label') != ref):
+                candidate['conflict'] = 'metadata and spatial reference disagree'
+            else:
+                candidate.update(label=ref, basis='source position: '+m[2])
+                if ref in available:
+                    available.remove(ref)
+    pending = [p for p in pictures if not p.get('label')]
+    if len(pending)==len(available)==1 and len(refs)==len(pictures):
+        pending[0].update(label=available[0], basis='unique reference')
+    elif available:
+        for pic in pending:
+            pic['candidates'] = available[:]
 
 
 def dimensions(data):

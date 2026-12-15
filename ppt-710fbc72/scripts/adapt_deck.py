@@ -207,7 +207,13 @@ def main():
             from picture_view import view
             nv = pic.find('.//{%s}cNvPr' % P)
             desc = ' '.join(nv.get(k, '') for k in ('name', 'title', 'descr')).strip() if nv is not None else ''
-            pictures.append(dict(view(pic), path=os.path.abspath(path), source_part=target,
+            xf = pic.find('{%s}spPr/{%s}xfrm' % (P,A))
+            center = None
+            if xf is not None:
+                off, size = xf.find('{%s}off'%A), xf.find('{%s}ext'%A)
+                if off is not None and size is not None:
+                    center = [int(off.get(k))+int(size.get('c'+k))//2 for k in ('x','y')]
+            pictures.append(dict(view(pic), center=center, path=os.path.abspath(path), source_part=target,
                                  description=desc, source_id=nv.get('id') if nv is not None else None,
                                  sha256=hashlib.sha256(entries[target]).hexdigest()))
         if len(pictures) + len(tables) > 4:
@@ -217,6 +223,8 @@ def main():
             chosen = pictures[0]
             from picture_view import bind
             bind(pictures, ' '.join([title] + bodies + captions + credits))
+            if any(pic.get('conflict') or pic.get('candidates') for pic in pictures):
+                warnings.append('slide %d: verify picture labels against captions, coordinates and source objects' % index)
             image = {"path": chosen["path"], "name": posixpath.basename(chosen["source_part"]),
                      "caption": "\n".join(captions), "position": "right"}
             if credits:

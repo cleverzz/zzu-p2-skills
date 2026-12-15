@@ -164,28 +164,26 @@ def main():
                    "note": "invalid XML, duplicate ids/manifest overrides or unresolved relationships can make PowerPoint reject the package"})
     checks.append({"check": "scientific_review", "status": "pass" if spec.get("reviewed") else "fail"})
 
-    expected = spec.get("requested_slide_count")
-    count_ok = len(slides) == len(slide_parts) == len(note_parts) and (not expected or len(slides) == expected)
+    mode = summary.get('count_mode')
+    expected = summary.get('slide_count') if mode in ('exact','maximum') else spec.get('requested_slide_count')
+    meets_count = not expected or (len(slides) <= expected if mode == 'maximum' else len(slides) == expected)
+    count_ok = len(slides) == len(slide_parts) == len(note_parts) and meets_count
     checks.append({"check": "slide_and_notes_count", "status": "pass" if count_ok else "fail",
+                   'mode':mode, 'source_pages':None,
                    "spec": len(slides), "pptx": len(slide_parts), "notes": len(note_parts), "requested": expected})
 
+    from deck_order import slide_order, speaker_part
     notes_rel_errors = []
     if valid_zip:
-        with zipfile.ZipFile(pptx) as archive:
-            for index in range(1, len(slide_parts) + 1):
-                slide_rel = "ppt/slides/_rels/slide%d.xml.rels" % index
-                notes_rel = "ppt/notesSlides/_rels/notesSlide%d.xml.rels" % index
-                try:
-                    forward = archive.read(slide_rel).decode("utf-8")
-                    backward = archive.read(notes_rel).decode("utf-8")
-                    if "/notesSlide" not in forward or "../notesSlides/notesSlide%d.xml" % index not in forward:
-                        notes_rel_errors.append("s%d:missing slide-to-notes relationship" % index)
-                    if "/slide" not in backward or "../slides/slide%d.xml" % index not in backward:
-                        notes_rel_errors.append("s%d:missing notes-to-slide relationship" % index)
-                except KeyError:
-                    notes_rel_errors.append("s%d:missing notes relationship part" % index)
-    checks.append({"check": "notes_relationships", "status": "fail" if notes_rel_errors else "pass",
-                   "errors": notes_rel_errors})
+        try:
+            with zipfile.ZipFile(pptx) as archive:
+                for part in slide_order(archive.read):
+                    speaker_part(archive.read, part)
+        except (ValueError, KeyError, ET.ParseError, AttributeError, TypeError) as exc:
+            notes_rel_errors.append(str(exc))
+    checks.append({'check':'notes_relationships','status':'fail' if notes_rel_errors else 'pass','errors':notes_rel_errors})
+    if summary.get('input_issues'):
+        checks.append({'check':'input_resolution','status':'fail','errors':summary['input_issues']})
 
     if edit:
         template_ok = edit.get("master_layout_preserved") and diff.get("template_parts_unchanged")
@@ -426,7 +424,7 @@ def main():
     pages = plan.get('pages') or []
     if summary.get('duration_minutes') and summary['duration_minutes'] != spec.get('duration_minutes'):
         timing_errors.append('task duration differs from deck')
-    if summary.get('slide_count') and summary['slide_count'] != len(slides):
+    if not meets_count:
         timing_errors.append('task slide count differs from deck')
     if summary.get('audience') and summary['audience'] != spec.get('audience'):
         timing_errors.append('task audience differs from deck')
@@ -490,8 +488,15 @@ def main():
     checks.append({"check": "real_rendering", "status": "pass" if render_ok else "fail",
                    "renderer": render.get("renderer"), "pngs": len(pngs), "errors": render.get("errors", [])})
     visual = render.get("visual_review")
-    checks.append({"check": "visual_review", "status": "pass" if visual not in (None, "not_performed_by_script") else "warn",
-                   "record": visual})
+    visual_status = 'warn' if visual in (None, 'not_performed_by_script') else 'fail'
+    if isinstance(visual, dict) and visual.get('status') == 'pass':
+        pages = visual.get('pages')
+        if (isinstance(pages, list) and len(pages) == len(slides) and pages
+                and all(isinstance(p, dict) and p.get('page') == i and p.get('status') == 'pass'
+                        and not p.get('issues') for i,p in enumerate(pages,1))
+                and not visual.get('issues') and not visual.get('failed_pages')):
+            visual_status = 'pass'
+    checks.append({'check':'visual_review', 'status':visual_status, 'record':visual})
 
     if edit:
         edit_ok = os.path.isfile(os.path.join(args.outdir, "source_original.pptx")) and \

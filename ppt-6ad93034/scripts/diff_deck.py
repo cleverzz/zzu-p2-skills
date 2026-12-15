@@ -11,8 +11,11 @@ import xml.etree.ElementTree as ET
 from pptx_lib import A, P, R
 
 
-def slide_content(z, number):
-    root = ET.fromstring(z.read("ppt/slides/slide%d.xml" % number))
+from deck_order import rel_file, slide_order, speaker_part
+
+
+def slide_content(z, slide):
+    root = ET.fromstring(z.read(slide))
     shapes = {}
     for shape in root.findall(".//{%s}sp" % P):
         props = shape.find("./{%s}nvSpPr/{%s}cNvPr" % (P, P))
@@ -20,7 +23,7 @@ def slide_content(z, number):
             shapes[props.get("id")] = {"name": props.get("name"),
                                        "text": "\n".join(t.text or "" for t in shape.findall(".//{%s}t" % A))}
     images = []
-    rel_part = "ppt/slides/_rels/slide%d.xml.rels" % number
+    rel_part = rel_file(slide)
     if rel_part in z.namelist():
         rels = ET.fromstring(z.read(rel_part))
         rel_map = {rel.get("Id"): rel for rel in rels if rel.get("Type", "").endswith("/image")}
@@ -30,14 +33,14 @@ def slide_content(z, number):
             if rel is None:
                 continue
             target = rel.get("Target") or ""
-            part = posixpath.normpath(posixpath.join("ppt/slides", target))
+            part = posixpath.normpath(posixpath.join(posixpath.dirname(slide), target)).lstrip("/")
             try:
                 digest = hashlib.sha256(z.read(part)).hexdigest()
             except KeyError:
                 digest = None
             images.append({"target": target, "sha256": digest})
     notes = ""
-    note_part = "ppt/notesSlides/notesSlide%d.xml" % number
+    note_part = speaker_part(z.read,slide,False)
     if note_part in z.namelist():
         root = ET.fromstring(z.read(note_part))
         notes = "\n".join(t.text or "" for t in root.findall(".//{%s}t" % A))
@@ -52,21 +55,20 @@ def main():
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
     with zipfile.ZipFile(args.baseline) as before, zipfile.ZipFile(args.edited) as after:
-        numbers = sorted({int(re.match(r"ppt/slides/slide(\d+)\.xml$", n).group(1)) for n in before.namelist()
-                          if re.match(r"ppt/slides/slide(\d+)\.xml$", n)} |
-                         {int(re.match(r"ppt/slides/slide(\d+)\.xml$", n).group(1)) for n in after.namelist()
-                          if re.match(r"ppt/slides/slide(\d+)\.xml$", n)})
+        order = slide_order(before.read)
+        if order != slide_order(after.read):
+            raise ValueError('unplanned presentation order change')
         changes = []
-        for number in numbers:
-            old_shapes, old_notes, old_images = slide_content(before, number)
-            new_shapes, new_notes, new_images = slide_content(after, number)
+        for number, part in enumerate(order,1):
+            old_shapes, old_notes, old_images = slide_content(before, part)
+            new_shapes, new_notes, new_images = slide_content(after, part)
             shape_changes = []
             for shape_id in sorted(set(old_shapes) | set(new_shapes)):
                 old, new = old_shapes.get(shape_id), new_shapes.get(shape_id)
                 if old != new:
                     shape_changes.append({"id": shape_id, "old": old, "new": new})
             if shape_changes or old_notes != new_notes or old_images != new_images:
-                changes.append({"slide": number, "shapes": shape_changes,
+                changes.append({"slide": number, "part":part, "shapes": shape_changes,
                                 "images": {"old": old_images, "new": new_images} if old_images != new_images else None,
                                 "notes": {"old": old_notes, "new": new_notes} if old_notes != new_notes else None})
         template_parts = [n for n in before.namelist() if n.startswith(("ppt/slideMasters/", "ppt/slideLayouts/", "ppt/theme/"))]

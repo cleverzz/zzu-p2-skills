@@ -21,10 +21,22 @@ def changes(text):
     return [float(m[2]) * (-1 if m[1].lower() in ('decreased','reduced','fell','降低','减少','下降') else 1) for m in CHANGE.finditer(text)]
 
 
+UNCERTAIN = re.compile(r'\b(?:if|whether|unclear|uncertain|hypothe(?:sis|tical|sized)|predicted|projected|expected|simulated|assuming|may|might|could|would|targeted|aimed)\b|可能|假如|假设|如果|若|尚不清楚|尚待|预期|预计|预测|是否|模拟|推测|有望|[?？]',re.I)
+
+
+def uncertain(text):
+    dated = re.sub(r'\bMay\s+(?:(?:19|20)\d{2}|[12]?\d|3[01])\b|\b(?:in|during|since|through|from|until|by)\s+May\b|\b\d{1,2}\s+May\b', ' ', text, flags=re.I)
+    return bool(UNCERTAIN.search(dated))
+
+
+def qualified(text):
+    return bool(NEG.search(text) or uncertain(text))
+
+
 def core_result(claims):
     for c in sorted(claims,key=lambda c:not c.get('primary')):
         text = c['text']
-        if NEG.search(text):
+        if qualified(text) or re.search(r'percentage points?|个百分点',text,re.I):
             continue
         values = changes(text)
         if len(values)==1 and values[0] >= -100:
@@ -32,11 +44,28 @@ def core_result(claims):
     return None, None
 
 
+def comparison(claims):
+    if len(claims) not in (2,3) or any(c.get('primary') for c in claims):
+        return []
+    results = []
+    for c in claims:
+        value, valid = core_result([c])
+        if valid is None:
+            return []
+        name = c['text'][:CHANGE.search(c['text']).start()].strip()
+        if not name or len(name)>12 or not re.fullmatch(r'[\w -]+', name):
+            return []
+        if sum(2 if ord(ch)>255 else 1 for ch in name)+len('%+g%%'%value)>19:
+            return []
+        results.append({'label':name,'change':value,'claim_id':c['id'],'source':c['source']})
+    return results if len({r['label'] for r in results})==len(results) else []
+
+
 def endpoints(claims):
     for c in claims:
         text = c['text']
         pair = list(QUANTITY.finditer(text))
-        if len(pair) != 2 or NEG.search(text):
+        if len(pair) != 2 or qualified(text) or re.search(r'percentage points?|个百分点',text,re.I):
             continue
         a, b = pair
         if a[2] and a[2] == b[2] and re.fullmatch(r'(?:to|到|至)',text[a.end():b.start()].strip(),re.I):
@@ -48,6 +77,8 @@ def endpoints(claims):
 def audit_claim(claim, excerpt):
     text = claim['text']
     source = measures(excerpt)
+    if uncertain(excerpt) and not uncertain(text) and (changes(text) or measures(text)):
+        return 'uncertainty-dropped'
     for number,unit in measures(text):
         if (number,unit) not in source:
             return 'quantity-or-unit-not-in-span'
@@ -102,9 +133,38 @@ def artwork(spec,layout,svg):
                 if ''.join(visible.split())!=''.join(c['text'].split()):
                     errors.append(c['id']+': shown text differs from claim')
                 if role=='results':claims.append(c)
+        from method_path import steps
+        source_steps = steps([c for p in spec['panels'] if p['role']=='methods' for c in p['claims'] if c.get('selected')])
+        if source_steps:
+            shown = [el.text for step in ids['visual-methods'].findall('g') for el in step.iter('text')]
+            conditions = layout['visuals']['methods'].get('conditions','')
+            if conditions and len(conditions)<=18 and ids['visual-methods'].findtext('text')!=conditions:
+                errors.append('method conditions missing or changed')
+            mapped = layout['visuals']['methods']
+            if shown!=source_steps['stages'] or any(mapped.get(k)!=v for k,v in source_steps.items()):
+                errors.append('method text, stage order or evidence mismatch')
         result=layout['visuals']['results'];value,c=core_result(claims)
         group=ids['visual-results']
-        if c:
+        rows = comparison(claims)
+        if rows:
+            expected = [t for r in rows for t in (r['label'],'%+g%%'%r['change'])]
+            if result.get('type')!='reported_changes' or result.get('rows')!=rows or [t.text for t in group.iter('text')]!=expected:
+                errors.append('multi-outcome label, direction or source mismatch')
+            panel = next(p['bounds'] for p in layout['panels'] if p['role']=='results')
+            zero = panel['x'] + panel['width']/2
+            scale = (panel['width']/2-27)/(max(abs(r['change']) for r in rows) or 1)
+            marks = group.findall('g')
+            if len(marks)!=len(rows) or result['zero_x']!=zero or result['scale_px_per_percent']!=scale:
+                errors.append('effect count or common scale mismatch')
+            for mark,row in zip(marks,rows):
+                bar, axis = mark.find('rect'), mark.find('line')
+                change = row['change']
+                if (mark.get('data-claim')!=row['claim_id'] or abs(float(bar.get('width'))-abs(change)*scale)>.01
+                        or abs(float(bar.get('x'))-zero-min(change,0)*scale)>.01
+                        or any(float(axis.get(k))!=zero for k in ('x1','x2'))
+                        or bar.get('fill')!=('#2166ac' if change>=0 else '#96460b')):
+                    errors.append('wrong quantitative encoding: '+row['claim_id'])
+        elif c:
             bars=group.findall('rect');numbers=[el.text for el in group.findall('text')]
             if result.get('claim_id')!=c['id'] or result.get('source')!=c['source'] or result.get('change_percent')!=value:
                 errors.append('result source or signed value mismatch')

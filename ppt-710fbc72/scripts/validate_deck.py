@@ -165,23 +165,18 @@ def main():
                    'mode':mode, 'source_pages':adaptation.get('source_slides'),
                    "spec": len(slides), "pptx": len(slide_parts), "notes": len(note_parts), "requested": expected})
 
+    from deck_order import slide_order, speaker_part
     notes_rel_errors = []
     if valid_zip:
-        with zipfile.ZipFile(pptx) as archive:
-            for index in range(1, len(slide_parts) + 1):
-                slide_rel = "ppt/slides/_rels/slide%d.xml.rels" % index
-                notes_rel = "ppt/notesSlides/_rels/notesSlide%d.xml.rels" % index
-                try:
-                    forward = archive.read(slide_rel).decode("utf-8")
-                    backward = archive.read(notes_rel).decode("utf-8")
-                    if "/notesSlide" not in forward or "../notesSlides/notesSlide%d.xml" % index not in forward:
-                        notes_rel_errors.append("s%d:missing slide-to-notes relationship" % index)
-                    if "/slide" not in backward or "../slides/slide%d.xml" % index not in backward:
-                        notes_rel_errors.append("s%d:missing notes-to-slide relationship" % index)
-                except KeyError:
-                    notes_rel_errors.append("s%d:missing notes relationship part" % index)
-    checks.append({"check": "notes_relationships", "status": "fail" if notes_rel_errors else "pass",
-                   "errors": notes_rel_errors})
+        try:
+            with zipfile.ZipFile(pptx) as archive:
+                for part in slide_order(archive.read):
+                    speaker_part(archive.read, part)
+        except (ValueError, KeyError, ET.ParseError, AttributeError, TypeError) as exc:
+            notes_rel_errors.append(str(exc))
+    checks.append({'check':'notes_relationships','status':'fail' if notes_rel_errors else 'pass','errors':notes_rel_errors})
+    if summary.get('input_issues'):
+        checks.append({'check':'input_resolution','status':'fail','errors':summary['input_issues']})
 
     if edit:
         template_ok = edit.get("master_layout_preserved") and diff.get("template_parts_unchanged")
@@ -365,7 +360,7 @@ def main():
             if summary.get('duration_minutes'):
                 metadata.append('%g min' % summary['duration_minutes'])
             subtitle = ' | '.join(v for v in metadata if v and v != 'unspecified')
-            claim_texts = [title] + [b for b in bullets if not (cover and b == subtitle)]
+            claim_texts = [title] + [b for b in bullets if not (cover and b in (subtitle, re.sub(r'(?<=\d) min$', ' 分钟',subtitle)))]
             for claim in claim_texts:
                 missing = sorted(numbers(claim) - numbers(allowed))
                 if missing:
@@ -496,6 +491,33 @@ def main():
         len(pngs) == len(slides) and all(os.path.isfile(p) for p in pngs)
     checks.append({"check": "real_rendering", "status": "pass" if render_ok else "fail",
                    "renderer": render.get("renderer"), "pngs": len(pngs), "errors": render.get("errors", [])})
+    if render_ok and not edit:
+        import shutil, subprocess, unicodedata
+        def compact(value):
+            return ''.join(unicodedata.normalize('NFKC',value).split()).replace('\u00ad','')
+        deviations = []
+        try:
+            reader = shutil.which('pdftotext')
+            if not reader:
+                raise OSError('pdftotext unavailable')
+            text = subprocess.check_output([reader,'-enc','UTF-8',render['pdf'],'-'],timeout=30).decode('utf8','replace')
+            pages = text.rstrip().split('\f')
+            if len(pages)!=len(slides):
+                deviations.append('PDF text page count differs')
+            raw_pages = None
+            for i,(page,slide) in enumerate(zip(pages,slides),1):
+                visible = compact(page)
+                for phrase in [slide.get('title','')]+(slide.get('bullets') or [])+(slide.get('bullets_right') or []):
+                    if compact(phrase) in visible:
+                        continue
+                    if raw_pages is None:
+                        raw = subprocess.check_output([reader,'-raw','-enc','UTF-8',render['pdf'],'-'],timeout=30)
+                        raw_pages = raw.decode('utf8','replace').rstrip().split('\f')
+                    if i>len(raw_pages) or compact(phrase) not in compact(raw_pages[i-1]):
+                        deviations.append('s%d: check extracted PDF text: %s'%(i,phrase[:70]))
+        except (OSError,subprocess.SubprocessError) as exc:
+            deviations.append(str(exc))
+        checks.append({'check':'pdf_page_readback','status':'warn' if deviations else 'pass','review':deviations})
     visual = render.get("visual_review")
     visual_status = 'warn' if visual in (None, 'not_performed_by_script') else 'fail'
     if isinstance(visual, dict) and visual.get('status') == 'pass':

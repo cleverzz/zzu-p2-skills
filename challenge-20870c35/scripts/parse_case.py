@@ -135,22 +135,35 @@ def main():
         except (OSError, json.JSONDecodeError) as exc:
             print("warn: case.json parse error: %s" % exc, file=sys.stderr)
     task = read_text(args.task_md)
-    blob = (json.dumps(case, ensure_ascii=False) if case else "") + "\n" + task
+    raw_case = case
+    case = {}
+    for key in ('inputs','materials','input_constraints','constraints','requirements'):
+        values = raw_case.get(key)
+        if isinstance(values, dict):
+            case.update(values)
+    case.update(raw_case)
+    for key in ('duration_minutes','duration'):
+        if re.fullmatch(r'\d+(?:\.\d+)?', str(case.get(key,''))):
+            case[key] = float(case[key])
+    blob = task + '\n' + json.dumps({k:v for k,v in raw_case.items() if k != 'output_contract'}, ensure_ascii=False)
     target_matches = re.findall(r"(?:figure|fig\.?|图)\s*0*(\d+)([A-Za-z]?)", blob, re.I)
     target_figures = []
     for number, suffix in target_matches:
         label = "Figure %d%s" % (int(number), suffix.lower())
         if label not in target_figures:
             target_figures.append(label)
-    explicit_target = case.get("figure_id") or case.get("target_figure")
-    if isinstance(explicit_target, list):
+    explicit_target = case.get("target_figures") or case.get("figure_id") or case.get("target_figure")
+    if isinstance(explicit_target, list) and explicit_target:
         target_figures = [str(item) for item in explicit_target]
     elif explicit_target:
         target_figures = [str(explicit_target)]
     target_figure = target_figures[0] if target_figures else None
 
     deck_kind = any(k in blob.lower() for k in ("slide", "ppt", "presentation", "deck", "幻灯片", "演示"))
-    slide_count = parse_slide_count(case, blob) or (12 if deck_kind else None)
+    explicit_count = parse_slide_count(case, blob)
+    slide_count = explicit_count or (12 if deck_kind else None)
+    maximum = re.search(r'(?:不超过|最多|up to|at most|no more than)\s*(\d{1,2})\s*(?:slides?|页)', blob, re.I)
+    count_mode = 'maximum' if maximum and int(maximum.group(1)) == explicit_count else ('exact' if explicit_count else 'unspecified')
     duration = parse_duration(case, blob)
     audience = parse_audience(case, blob)
 
@@ -169,21 +182,43 @@ def main():
     edit_requested = bool(re.search(
         r"\b(?:edit|modify|adapt|adjust|replace|recolor|reverse)\b|编辑|修改|适配|调整|替换|改色|反向",
         blob, re.I)) or case.get("mode") == "edit" or case.get("task_type") == "edit"
-    template = None
-    starting = None
-    for deck in decks:
-        low = deck["name"].lower()
-        if any(k in low for k in ("template", "模板", "master", "layout", "theme")):
-            template = template or deck
-        elif any(k in low for k in ("starting", "source", "original", "existing", "draft", "current", "现有", "原稿")):
-            starting = starting or deck
-    if template is None and starting is None and len(decks) == 1:
-        template = decks[0]
-    if starting is None and len(decks) > 1:
-        for deck in decks:
-            if deck is not template:
-                starting = deck
-                break
+    issues = []
+    def declared(keys):
+        for key in keys:
+            value = case.get(key)
+            path_field = key.endswith(('_file','_path','_pptx'))
+            if isinstance(value, dict):
+                path_field = bool(value.get('path') or value.get('file'))
+                value = value.get('path') or value.get('file') or value.get('name')
+            if not isinstance(value, str) or not value.strip():
+                continue
+            name = value.strip().replace('\\','/').casefold()
+            if not path_field and not name.endswith(('.pptx','.ppt')):
+                continue
+            exact = [d for d in decks if name in (d['name'].casefold(), '/input/'+d['name'].casefold(), d['path'].replace('\\','/').casefold())]
+            matches = exact or [d for d in decks if os.path.basename(d['name']).casefold()==name]
+            if len(matches)==1:
+                return matches[0]
+            issues.append('Missing or ambiguous '+key+': '+value)
+            return None
+    template = declared(('target_template','template_file','template_path','template_pptx','template'))
+    starting = declared(('starting_deck','source_deck','starting_pptx','source_pptx','input_pptx'))
+    if template is not None and starting is template:
+        issues.append('Source and target must be distinct')
+    def choose(words, exclude):
+        hits = [d for d in decks if d is not exclude and any(k in os.path.basename(d['name']).lower() for k in words)]
+        return hits[0] if len(hits)==1 else None
+    if not issues:
+        template = template or choose(('template','模板','master','layout','theme','target','目标'),starting)
+        starting = starting or choose(('starting','source','original','existing','draft','current','现有','原稿'),template)
+        if len(decks)==1 and not starting and not template:
+            if edit_requested: starting = decks[0]
+            else: template = decks[0]
+        if len(decks)==2 and (template or starting):
+            template = template or next(d for d in decks if d is not starting)
+            starting = starting or next(d for d in decks if d is not template)
+        if len(decks)>1 and (not template or (edit_requested and not starting)):
+            issues.append('Check source and template assignments using deck_order.py')
 
     documents = [m["name"] for m in materials if m["kind"] == "document"]
     summary = {
@@ -198,7 +233,7 @@ def main():
         "source_version": case.get("version") or case.get("source_version") or "unspecified",
         "target_figure": target_figure,
         "target_figures": target_figures,
-        "slide_count": slide_count,
+        "slide_count": slide_count, "count_mode": count_mode,
         "duration_minutes": duration,
         "audience": audience,
         "pptx_materials": [m["name"] for m in decks],
@@ -207,8 +242,8 @@ def main():
         "edit_requested": edit_requested,
         "mode": "edit" if (starting and edit_requested) else "generate",
         "figure_materials": [m["name"] for m in materials if m["kind"] in ("image", "vector")],
-        "raw_keys": sorted(case.keys()),
-        "status": "parsed",
+        "raw_keys": sorted(raw_case.keys()), "input_issues": issues,
+        "status": "needs_review" if issues else "parsed",
     }
     out = os.path.join(args.workdir, "case_summary.json")
     with open(out, "w", encoding="utf-8") as f:

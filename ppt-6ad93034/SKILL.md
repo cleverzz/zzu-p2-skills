@@ -5,6 +5,20 @@ description: 生成和多轮编辑可编辑学术 PPT，支持固定受众/页�
 
 # Academic-Deck-Studio
 
+## 优先使用的生成入口
+
+先读任务及材料，使用新的 work/output 目录。生成流程执行以下两步，已有源稿局部修改走下文编辑分支。下文逐脚本命令用于诊断与手动复跑。
+
+```bash
+python3 /skills/weekly-skill/scripts/workflow.py prepare
+# 对照原材料逐项核对 /app/work/deck_spec.json，解决提示并记录修改，确认后设 reviewed=true
+python3 /skills/weekly-skill/scripts/workflow.py deliver
+```
+
+生成稿中，恰有两个连续证据角色且目标模板双栏可容纳时按角色分栏，正文数值保留真实可编辑文字。逐页核对讲稿；需要原版式时设 lock_layout=true。 修改正文或讲稿后重跑 plan_narrative.py，同步问答与时长。编辑计划中的 replace_text 可跨同一段落内多个文字样式，expected 表示匹配短语总次数。复核新文字继承首个匹配位置的样式，并检查 diff 及版本快照。
+
+默认目录可用 --materials、--workdir、--outdir 设置。检查 result.json、validation.json 和实际导出件；运行记录在 run_steps.jsonl。仅补充实际目检记录时运行 `python3 /skills/weekly-skill/scripts/workflow.py verify`。工作单、图片或内容更改后须重新 deliver。若某阶段失败，先看最后一条运行记录及错误说明，再从对应步骤修正，保留实际失败范围。
+
 ## 工作单与事实边界
 
 读取 `/input/case.json`、`/input/task.md` 和全部材料，确认生成还是编辑、受众、时长、准确页数、模板和起始 deck。中间文件放 `/app/work`，最终放 `/app/output`。PDF 实际解析，图像用 PDF/OCR/Office 工具提取；数字、单位、图注和引用不得按印象改写，缺图或槽位不足必须说明。4 页任务必须显式合并问题+方法、结论+限制，不能用增加页数替代取舍。
@@ -72,3 +86,13 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 `presentation.pptx/pdf`、逐页 `preview/`、`deck_spec.json`、`slide_map.json`、`speaker_notes.md`、`presentation_plan.json`、`qa_prep.json/md`、源稿/计划/diff/版本记录、模板与渲染报告、`provenance.json` 和完整 `result.json`。原 `output_contract` 字段填实际值；缺页、证据/备注不足、听众计划或问答缺失、意外改动、模板丢失或未渲染不得 complete。
 
 核心脚本仅需 Python 3 标准库，图像适配可用 Pillow；真实渲染用 LibreOffice 或 PowerPoint。工具不可用时保留可编辑 deck 并标 partial，XML 可解析不代表视觉合格。最小示意见 `resources/example_minimal.md`。
+
+## 本版复核要点
+
+每轮独立保存工作单。finalize 会对编辑前后 PPTX 校验 SHA-256，在 `versions/` 留存快照。用 `python3 "$SKILL_DIR/scripts/revisions.py" /app/output --version 1 --role source --out /app/work/recovered.pptx` 恢复编辑前稿；role=result 恢复该版成稿。先核对 version_history.json，选择已有版本，目标文件必须是新路径。将恢复稿作为下一轮输入，记录回退原因并重做渲染与差异核验。
+
+解析后先核对 case_summary.json：明确的 template、starting_deck 和嵌套 constraints 优先；input_issues 非空时检查路径与角色，记录依据并解决冲突。编辑前运行 `python3 "$SKILL_DIR/scripts/deck_order.py" /input/starting.pptx`（替换实际文件名）。slide 是放映顺序，从1开始。多图替换须指定图片 id；新图完整等比放入原框，共用的其他图片保留。讲稿只改对应备注正文。
+
+渲染后逐页检查。render_report.json 的 visual_review 采用结构化记录，单页示例 `{"status":"pass","pages":[{"page":1,"status":"pass","issues":[]}]}`。覆盖全部页码并按顺序填写；有问题写 failed 和 issues。未目检保留默认状态。重新导出后重做目检并重新运行校验和收尾。
+
+交付前打开 result.json 核对工作单要求。contract.py 支持字段名列表、带 name/field/key 的字段对象、required/required_fields 及常见文件路径别名。未知必需项保留空值，列入 uncertainty 并标为 partial；对照原始要求补齐实际文件或结构，按真实状态收尾。

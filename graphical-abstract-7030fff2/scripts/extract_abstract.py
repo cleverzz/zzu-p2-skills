@@ -9,7 +9,7 @@ from extract_entities import read_material, target_ranges
 ROLES = [
     ("conclusion", re.compile(r"\b(?:conclusion|conclude|demonstrate|suggest|overall|therefore)\b|结论|综上|表明|证明|提示", re.I)),
     ("results", re.compile(r"\b(?:result|found|showed|increased|decreased|improved|reduced|significant|fold|%)\b|结果|显示|发现|提高|降低|增加|减少|显著|倍", re.I)),
-    ("methods", re.compile(r"\b(?:methods?|approach|used|using|performed|measured|synthesi[sz]ed|treated|assay|analysis|recorded|monitored|compared)\b|方法|采用|使用|测量|记录|监测|合成|处理|实验|分析", re.I)),
+    ("methods", re.compile(r"\b(?:methods?|approach|used|using|performed|measured|deposited|imaged|classified|fabricated|trained|filtered|synthesi[sz]ed|treated|assay|analysis|recorded|monitored|compared)\b|方法|采用|使用|测量|记录|监测|合成|处理|实验|分析", re.I)),
     ("problem", re.compile(r"\b(?:aim|objective|question|challenge|problem|hypothes\w*|investigat\w*|purpose)\b|目的|目标|问题|挑战|假设|研究", re.I)),
 ]
 TITLES = {"problem": "Research question", "methods": "Method", "results": "Core evidence", "conclusion": "Conclusion"}
@@ -70,7 +70,14 @@ def main():
                                         "source": {"file": doc["name"], "span": [match.start(), match.end()]},
                                         "selected": bool(in_scope), "confidence": 0.55})
                 break
-    out = {"case_id": summary["case_id"], "target_figure": summary.get("target_figure"),
+    wording = ' '.join(c['text'] for p in panels for c in p['claims'])
+    zh = len(re.findall(r'[一-龥]',wording)) > len(wording)*.15
+    task = summary.get('task_text','')
+    if re.search('用英文|英文图|in English',task,re.I):zh=False
+    elif re.search('中文图|用中文|in Chinese',task,re.I):zh=True
+    if zh:
+        for p,heading in zip(panels,['研究问题','研究方法','核心结果','结论与边界']):p['title']=heading
+    out = {'language':'zh' if zh else 'en',"case_id": summary["case_id"], "target_figure": summary.get("target_figure"),
            "title": "", "reviewed": False, "canvas": {"width": 1280, "height": 720},
            "panels": panels, "scope_ranges": scope_ranges, "extraction_warnings": warnings,
            "change_records": [],

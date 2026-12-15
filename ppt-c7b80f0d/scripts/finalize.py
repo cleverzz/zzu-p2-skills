@@ -134,19 +134,9 @@ def main():
               "page_count": len(spec.get("slides", [])),
               "requested_page_count": spec.get("requested_slide_count"),
               "assumptions": spec.get("assumptions", [])}
-    values = dict(deliverables)
-    values.update({k: result[k] for k in ("case_id", "status", "main_result", "sources", "uncertainty", "change_records")})
-    contract = summary.get("output_contract")
-    fields = list(contract) if isinstance(contract, list) else list(contract.keys()) if isinstance(contract, dict) else []
-    missing = []
-    for field in fields:
-        if field in values:
-            result[field] = values[field]
-        elif field not in result:
-            result[field] = None
-            missing.append(field)
-    if missing:
-        result["uncertainty"].append({"check": "output_contract", "status": "warn", "unmapped_fields": missing})
+    from contract import populate
+    populate(result,summary.get('output_contract'),args.outdir)
+    status = result['status']
     with open(os.path.join(args.outdir, "result.json"), "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
     print("wrote result.json status=%s pages=%d" % (status, len(spec.get("slides", []))))

@@ -127,6 +127,10 @@ def main():
         reordered = [slide.get("role") for slide in slides] != [slide.get("role") for slide in spec["slides"]]
         spec["slides"] = slides
 
+    from audience_copy import adapt, evidence_answer, pacing
+    edit = summary.get('edit_requested') or os.path.isfile(os.path.join(args.workdir,'deck_edit_plan.json'))
+    for slide in slides:
+        adapt(slide,profile['kind'],chinese,edit)
     timings = allocate_seconds(slides, duration, profile['kind'])
     pages, qa_items = [], []
     for index, slide in enumerate(slides, 1):
@@ -148,7 +152,7 @@ def main():
         if slide.get("role") == "title":
             continue
         question = role_question(slide.get("role"), chinese)
-        answer_points = [str(item) for item in (slide.get("bullets") or [])[:3]]
+        answer_points = evidence_answer(slide) or [str(item) for item in (slide.get('bullets') or [])[:2]]
         if not answer_points and slide.get("title"):
             answer_points = [slide["title"]]
         qa = {
@@ -183,7 +187,7 @@ def main():
         "audience": audience,
         "profile": profile["kind"],
         "claim_first_reorder": reordered,
-        "scientific_text_changed": False,
+        "scientific_text_changed": any(s.get('audience_rewrite') for s in slides),
     })
     dump(spec_path, spec)
     outline = []
@@ -209,6 +213,10 @@ def main():
     }
     edit = summary.get('edit_requested') or os.path.isfile(os.path.join(args.workdir,'deck_edit_plan.json'))
     design(spec, plan, qa_items, chinese, edit)
+    for slide, page in zip(slides, pages):
+        page['rehearsal'] = pacing(slide.get('notes'),page['planned_seconds'])
+    plan['shorten_pages'] = [p['slide'] for p in pages if p['rehearsal']['status']=='shorten']
+    spec['change_records'][-1]['reframed_pages'] = [p['slide'] for p in pages if p.get('selection_record')]
     dump(spec_path, spec)
     dump(os.path.join(args.workdir, 'presentation_plan.json'), plan)
     qa = {"case_id": spec.get("case_id"), "audience": audience, "items": qa_items,
@@ -218,6 +226,9 @@ def main():
     for item in qa_items:
         lines += ["## %s — slide %d" % (item["id"], item["source_slide"]), "", item["question"], ""]
         lines += ["- " + point for point in item["answer_points"]]
+        for link in item.get('defense_chain',[]):
+            e = link['evidence']
+            lines.append('- %s · p.%d — %s (`%s` %s)' % (link['role'],link['page'],e['quote'],e['file'],e['span']))
         lines += ['', item['follow_up'], item['answer_boundary'], item['backup_use'], '']
         for evidence in item["evidence"]:
             lines.append("- Source: `%s` span `%s`" % (evidence.get("file"), evidence.get("span")))

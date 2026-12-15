@@ -37,7 +37,7 @@ DEFAULT_BOXES = {
     "pic": (int(7.6 * EMU), int(1.5 * EMU), int(5.0 * EMU), int(4.6 * EMU)),
 }
 
-BODY_SIZES = [24, 22, 20, 18, 16, 14, 12]
+BODY_SIZES = [24, 22, 20, 18, 16]
 TITLE_SIZES = [40, 36, 32, 28, 26, 24, 22]
 
 
@@ -131,7 +131,7 @@ def _ph_list(root):
         if ph is None:
             continue
         box = _xfrm(sp)
-        out.append((ph.get("type") or "body", ph.get("idx") or "0", box))
+        out.append((ph.get('type') or 'obj', ph.get('idx') or '0', box))
     return out
 
 
@@ -186,7 +186,18 @@ def scan_template(entries):
             # a layout may reuse type with different idx: keep both
             if (ptype, "0") not in phs:
                 phs[(ptype, "0")] = box
-        layouts.append({"part": name, "target": "../slideLayouts/" + os.path.basename(name),
+        import posixpath
+        rel_name = 'ppt/slideLayouts/_rels/' + os.path.basename(name) + '.rels'
+        linked = [posixpath.normpath(posixpath.join('ppt/slideLayouts', rel.get('Target'))).lstrip('/')
+                  for rel in ET.fromstring(entries[rel_name]) if rel.get('Type') == R+'/slideMaster']
+        if len(linked) != 1 or linked[0] not in entries:
+            continue
+        geometry = {'page': master_ph['page']}
+        for kind, num, rect in _ph_list(ET.fromstring(entries[linked[0]])):
+            if rect:
+                geometry[(kind,num)] = rect
+                geometry.setdefault((kind,'0'),rect)
+        layouts.append({'master':linked[0], 'geometry':geometry, "part": name, "target": "../slideLayouts/" + os.path.basename(name),
                         "name": _layout_name(root), "phs": phs, "order": order})
     return layouts, master_ph
 
@@ -196,7 +207,7 @@ def _has(layout, ptype):
 
 
 def _body_keys(layout):
-    return [k for k in layout["order"] if k[0] in ("body", "subTitle")]
+    return [k for k in layout['order'] if k[0] in ('obj', 'body', 'subTitle')]
 
 
 def _name_match(layout, words):
@@ -243,6 +254,7 @@ def layout_box(layout, master_ph, ptype, idx="0"):
         box = layout["phs"].get(key)
         if box:
             return box
+    ptype = {'obj':'body', 'ctrTitle':'title'}.get(ptype,ptype)
     for key in ((ptype, idx), (ptype, "0")):
         box = master_ph.get(key)
         if box:
@@ -291,19 +303,23 @@ def _body(paragraphs, size, box, ph_type="body", ph_idx="0", align=None, bullet=
             % (shape_id, esc(name), nvpr, x, y, w, h, content))
 
 
-def _picture(rel_id, name, box, ph_idx=None, shape_id=20):
+def _picture(rel_id, name, box, ph_idx=None, shape_id=20, item=None):
     x, y, w, h = box
+    item = item or {}
+    crop = item.get('crop') or {}
+    src = '<a:srcRect %s/>' % ' '.join('%s="%d"' % (k,int(crop.get(k,0))) for k in 'ltrb') if any(crop.values()) else ''
+    xf = ''.join(' %s="%d"' % (k,int(v)) for k,v in (item.get('transform') or {}).items() if k in ('rot','flipH','flipV'))
     nvpr = '<p:nvPr><p:ph type="pic" idx="%s"/></p:nvPr>' % ph_idx if ph_idx else "<p:nvPr/>"
     return ('<p:pic><p:nvPicPr><p:cNvPr id="%d" name="%s"/><p:cNvPicPr><a:picLocks noChangeAspect="1"/></p:cNvPicPr>%s</p:nvPicPr>'
-            '<p:blipFill><a:blip r:embed="%s"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>'
-            '<p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>'
-            % (shape_id, esc(name), nvpr, rel_id, x, y, w, h))
+            '<p:blipFill><a:blip r:embed="%s"/>%s<a:stretch><a:fillRect/></a:stretch></p:blipFill>'
+            '<p:spPr><a:xfrm%s><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>'
+            % (shape_id, esc(name), nvpr, rel_id, src, xf, x, y, w, h))
 
 
-def _slide_number(box, number):
+def _slide_number(box, number, idx):
     x, y, w, h = box
     return ('<p:sp><p:nvSpPr><p:cNvPr id="90" name="Slide Number"/><p:cNvSpPr><a:spLocks noGrp="1"/></p:cNvSpPr>'
-            '<p:nvPr><p:ph type="sldNum" sz="quarter" idx="12"/></p:nvPr></p:nvSpPr>'
+            f'<p:nvPr><p:ph type="sldNum" sz="quarter" idx="{int(idx)}"/></p:nvPr></p:nvSpPr>'
             '<p:spPr><a:xfrm><a:off x="%d" y="%d"/><a:ext cx="%d" cy="%d"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr>'
             '<p:txBody><a:bodyPr/><a:lstStyle/><a:p><a:fld id="{6C3B1B4E-1A2B-4C3D-9E8F-0123456789AB}" type="slidenum">'
             '<a:rPr lang="en-US"/><a:t>%d</a:t></a:fld></a:p></p:txBody></p:sp>' % (x, y, w, h, number))
@@ -340,7 +356,8 @@ def slide_xml(slide, layout, master_ph, image_rel=None, image_box=None, number=1
             ptype = "title"
         else:
             ptype = None
-        box = layout_box(layout, master_ph, ptype or "title")
+        title_idx = next((idx for kind,idx in layout['order'] if kind == ptype), '0')
+        box = layout_box(layout, master_ph, ptype or 'title', title_idx)
         size = fit_single_line(title_text, box, TITLE_SIZES, bold=True)
         lines = 1
         if width_units(title_text) * size * 1.02 > box_pt(box)[0]:
@@ -348,7 +365,7 @@ def slide_xml(slide, layout, master_ph, image_rel=None, image_box=None, number=1
             if over:
                 fit['overflow'].append('title')
         fit['title'] = {'pt': size, 'lines': lines, 'box_pt': [round(box_pt(box)[0], 1), round(box_pt(box)[1], 1)]}
-        shapes.append(_body([title_text], size, box, ph_type=ptype or "", align="ctr" if ptype == "ctrTitle" else None,
+        shapes.append(_body([title_text], size, box, ph_type=ptype or "", ph_idx=title_idx, align="ctr" if ptype == "ctrTitle" else None,
                             bullet=False, bold=True, shape_id=shape_id, name="Title %d" % shape_id))
         shape_id += 1
 
@@ -403,9 +420,9 @@ def slide_xml(slide, layout, master_ph, image_rel=None, image_box=None, number=1
             for key in layout["order"]:
                 if key[0] == "pic":
                     pic_idx = key[1]
-                    image_box = layout_box(layout, master_ph, "pic", pic_idx)
                     break
-        shapes.append(_picture(image_rel, (slide.get("image") or {}).get("name", "Figure"), image_box, pic_idx))
+        picture = (slide.get('pictures') or [slide.get('image') or {}])[0]
+        shapes.append(_picture(image_rel, picture.get('label') or picture.get('name') or 'Figure', image_box, pic_idx, item=picture))
 
     # ---- caption / credit ------------------------------------------------
     image_data = slide.get("image") or {}
@@ -441,7 +458,7 @@ def slide_xml(slide, layout, master_ph, image_rel=None, image_box=None, number=1
             num_box = layout["phs"].get(key) or master_ph.get(("sldNum", "0"))
             break
     if num_box:
-        shapes.append(_slide_number(num_box, number))
+        shapes.append(_slide_number(num_box, number, key[1]))
 
     xml = ('<?xml version="1.0" encoding="UTF-8" standalone="yes"?><p:sld xmlns:a="%s" xmlns:r="%s" xmlns:p="%s"><p:cSld><p:spTree>'
            '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr>'
@@ -475,18 +492,9 @@ def set_content_override(root, part_name, content_type):
         root.append(node)
 
 
-def image_box(path, region):
-    """Fit the image inside a region while preserving aspect ratio."""
-    x, y, w, h = region
-    try:
-        from PIL import Image  # optional
-        with Image.open(path) as im:
-            iw, ih = im.size
-        scale = min(w / float(iw), h / float(ih))
-        nw, nh = int(iw * scale), int(ih * scale)
-        return x + (w - nw) // 2, y + (h - nh) // 2, nw, nh
-    except Exception:
-        return region
+def image_box(path, region, item=None):
+    from picture_view import contain
+    return contain(path, region, item or {})
 
 
 def _image_region(position, layout, master_ph):
@@ -572,6 +580,9 @@ def build(template, spec, out, materials):
                       {"Id": rid, "Type": REL_SLIDE, "Target": "slides/slide%d.xml" % index})
 
         layout = pick_layout(layouts, slide.get("role"), slide.get("layout"))
+        from delivery_design import split_layout, style_content
+        slide,layout = split_layout(slide,layouts,layout)
+        master_ph = layout['geometry']
         slide_rels = [("rId1", R + "/slideLayout", layout["target"])]
         image_rel = None
         box = None
@@ -594,9 +605,19 @@ def build(template, spec, out, materials):
             slide_rels.append(("rId2", REL_IMAGE, "../media/" + os.path.basename(media)))
             image_rel = "rId2"
             region = _image_region(image.get("position", "right"), layout, master_ph)
-            box = image_box(source, region)
+            if slide.get('role') in ('picture','image'):
+                pic = next((k for k in layout['order'] if k[0]=='pic'), None)
+                if pic:
+                    region = layout_box(layout, master_ph, *pic)
+            box = image_box(source, region, (slide.get('pictures') or [image])[0])
 
-        slide_xml_str, fit_info = slide_xml(slide, layout, master_ph, image_rel, box, index)
+        if slide.get('tables') or len(slide.get('pictures', [])) > 1:
+            from migration import add_objects
+            slide_xml_str, fit_info = add_objects(slide, layout, master_ph, index, entries, slide_rels, overrides)
+        else:
+            slide_xml_str, fit_info = slide_xml(slide, layout, master_ph, image_rel, box, index)
+        if not spec.get('adaptation_mode'):
+            slide_xml_str = style_content(slide_xml_str,slide,fit_info)
         slide_rels.append(("rId3", R + "/notesSlide", "../notesSlides/notesSlide%d.xml" % index))
         entries["ppt/slides/slide%d.xml" % index] = slide_xml_str.encode("utf-8")
         entries["ppt/slides/_rels/slide%d.xml.rels" % index] = relationships(slide_rels).encode("utf-8")
@@ -607,7 +628,8 @@ def build(template, spec, out, materials):
                               ("ppt/notesSlides/notesSlide%d.xml" % index, "application/vnd.openxmlformats-officedocument.presentationml.notesSlide+xml")):
             set_content_override(overrides, "/" + part, content)
         info = {"number": index, "role": slide.get("role"), "layout": layout["name"],
-                "bullets": len(slide.get("bullets") or []), "image": bool(image_rel),
+                'layout_part':layout['part'], 'master_part':layout['master'],
+                "bullets": len(slide.get("bullets") or [])+len(slide.get("bullets_right") or []), "image": bool(image_rel),
                 "font_pt": (fit_info.get("body") or {}).get("pt"), "fit": fit_info}
         report_slides.append(info)
 

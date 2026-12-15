@@ -88,6 +88,10 @@ def audit_package(pptx, materials, spec, edit, build, plan, render):
             links = relationships(deck,pres)
             manifest = ET.fromstring(deck.read(pres))
             order = [links[n.get(R+'id')][1] for n in manifest.find(P+'sldIdLst')]
+            if edit:
+                from deck_order import slide_order
+                if slide_order(original.read)!=order:
+                    errors.append('presentation order changed during local edit')
             if len(order)!=len(spec['slides']) or len(set(order))!=len(order):
                 errors.append('invalid slide order or count')
             if manifest.find(P+'sldSz').attrib != ET.fromstring(original.read(pres)).find(P+'sldSz').attrib:
@@ -123,8 +127,20 @@ def audit_package(pptx, materials, spec, edit, build, plan, render):
                     if edit and not any(op['op']=='set_notes' for op in ops) and original.read(notes[0])!=deck.read(notes[0]):
                         errors.append(label+'unplanned notes change')
                 for op in ops:
+                    if op['op'] in ('replace_image','insert_image'):
+                        ref = op['image']
+                        file = Path(materials)/(ref['path'] if isinstance(ref,dict) else ref)
+                        blobs = []
+                        for pic in page.iter(P+'pic'):
+                            if op['op']=='replace_image' and op.get('id') is not None and pic.find('.//'+P+'cNvPr').get('id')!=str(op['id']):
+                                continue
+                            rid = pic.find(P+'blipFill/'+A+'blip').get(R+'embed')
+                            if rid in rel:
+                                blobs.append(hashlib.sha256(deck.read(rel[rid][1])).hexdigest())
+                        if not file.is_file() or sha(file) not in blobs:
+                            images.append(label+'edit target image mismatch')
                     if op['op'] in ('set_text','set_bullets'):
-                        targets=[s for s in page.iter(P+'sp') if any(v.get('id')==str(op.get('id')) for v in s.iter(P+'cNvPr'))]
+                        targets=[s for s in page.iter(P+'sp') if (any(v.get('id')==str(op['id']) for v in s.iter(P+'cNvPr')) if op.get('id') is not None else any(ph.get('idx','0')==str(op.get('ph')) for ph in s.iter(P+'ph')))]
                         values=op.get('bullets') or [op.get('text')]
                         if len(targets)!=1 or any(normalize(v) not in paragraphs(targets[0]) for v in values):
                             errors.append(label+'edited shape mismatch')
@@ -143,7 +159,7 @@ def audit_package(pptx, materials, spec, edit, build, plan, render):
                             expected_picture = slide['pictures'][j]
                             if expected_picture.get('label') and pic.find('.//'+P+'cNvPr').get('name') != expected_picture['label']:
                                 images.append(label+'embedded figure label mismatch')
-                if image:
+                if image and not any(op['op']=='replace_image' for op in ops):
                     paths=[rel[b.get(R+'embed')][1] for b in page.iter(A+'blip') if b.get(R+'embed') in rel]
                     file=Path(materials)/(image.get('path') or '')
                     if not paths or (file.is_file() and sha(file) not in [hashlib.sha256(deck.read(path)).hexdigest() for path in paths]):

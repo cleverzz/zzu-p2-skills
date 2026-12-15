@@ -43,7 +43,7 @@ ROLE_RULES = [
 ]
 ROLE_ORDER = ["title", "outline", "problem", "methods", "results", "limitations", "conclusion"]
 
-FIG = re.compile(r"\b(?:figure|fig\.?)\s*(\d{1,2}[a-z]?)\b|图\s*(\d{1,2})", re.I)
+FIG = re.compile(r"\b(?:figure|fig\.?)\s*(\d{1,2}[a-z]?)\b|图\s*(\d{1,2}[a-z]?)", re.I)
 NUM = re.compile(r"\d+(?:\.\d+)?")
 CJK = re.compile(r"[\u4e00-\u9fff]")
 TIME_HOURS = re.compile(r"(?<![A-Za-z0-9.])\d+(?:\.\d+)?\s*(?:h|小时)(?![A-Za-z])", re.I)
@@ -80,9 +80,11 @@ def strip_headings(text):
 SECTION_HEADING = re.compile(
     r"(?im)^\s*(?:#{1,6}\s+)?(?:\d+(?:\.\d+)*[.)]?\s+)?"
     r"(abstract|introduction|background|methods?|materials and methods|model architecture|training|experimental setup|methodology|results?|discussion|"
-    r"limitations?|conclusions?|references|bibliography|摘要|引言|前言|背景|研究方法|实验方法|"
-    r"材料与方法|结果与分析|结果|讨论|局限性|局限|结论与展望|结论|参考文献)\s*[:：]?\s*$")
-SECTION_ROLES = {"introduction": "problem", "background": "problem",
+    r"limitations?|conclusions?|references|bibliography|摘要|引言|前言|背景|研究背景|研究目的|研究问题|研究方法|实验方法|实验设计|"
+    r"材料与方法|研究结果|实验结果|主要结果|结果与分析|结果|讨论|局限性|研究局限|局限|结论与展望|研究结论|结论|参考文献)\s*[:：]?\s*$")
+SECTION_ROLES = {'研究背景':'problem','研究目的':'problem','研究问题':'problem','实验设计':'methods',
+                 '研究结果':'results','实验结果':'results','主要结果':'results','研究局限':'limitations','研究结论':'conclusion',
+                 "introduction": "problem", "background": "problem",
                  "method": "methods", "methods": "methods", "materials and methods": "methods",
                  'model architecture': 'methods', 'training': 'methods', 'experimental setup': 'methods', 'methodology': 'methods',
                  "result": "results", "results": "results", "discussion": "conclusion",
@@ -165,6 +167,14 @@ def split_sentences(text):
     return cleaned
 
 
+def is_caption(text):
+    match = re.match(r'^\s*(?:figure|fig\.?|图)\s*\d+[a-z]?(?![a-z0-9])', text, re.I)
+    if not match:
+        return False
+    tail = text[match.end():].lstrip()
+    return not re.match(r'^(?:中|所|清楚地|直观地|进一步|分别|则)*(?:显示|表明|可见|说明|给出|展示|报告|比较|揭示|反映|证实)|^(?:shows?|showed|illustrates?|demonstrates?|reveals?|indicates?|reports?|compares?|presents?)\b', tail, re.I)
+
+
 def classify(text):
     scores = {}
     for role, pattern in ROLE_RULES:
@@ -226,6 +236,10 @@ def evidence_headline(role, picked, figure=None):
     primary = actual[0]["text"]
     label = figure_label(primary) if figure else None
     if label:
+        if role == 'results' and chinese:
+            claim = re.sub(r'^图\s*\d+[a-z]?(?:中|所)?(?:显示|表明|可见|说明|给出|展示|报告|揭示|反映)[，,:：]?\s*','',primary,flags=re.I).strip('。 ')
+            if 6<=len(claim)<=32 and not figure_label(claim) and re.search(r'\d',claim):
+                return label.replace('Figure ','图 ')+' | '+claim
         if role == 'results':
             finding = re.sub(r'\s*(?:in|see|as shown in)?\s*\(?(?:figure|fig\.?|图)\s*0*\d+[a-z]?\)?[.。]?$', '', primary, flags=re.I).strip(' .,，。')
             if (10 <= len(finding) <= (25 if chinese else 60) and re.search(r'\d+(?:\.\d+)?\s*%|\b(?:increased|decreased|reduced|improved)\b|增加|降低|减少|提高', finding, re.I)
@@ -257,9 +271,9 @@ def evidence_headline(role, picked, figure=None):
             if re.search(r"cultur|\btreated\b|incubat|培养|处理|孵育", combined):
                 return "培养、处理与测量" if re.search(r"assay|measured|测量|检测", combined) else "培养与处理条件"
             if re.search(r"control|normaliz|对照|归一化|标准化", combined):
-                return "对照与信号归一化"
+                return "对照与信号归一化" if "归一化" in combined and "对照" in combined else "实验条件与方法"
             if re.search(r"assay|measured|replicat|测量|检测|重复", combined):
-                return "测量与生物学重复"
+                return "测量与生物学重复" if "生物学重复" in combined else "测量条件与方法"
             return "方法学证据"
         if re.search(r'dose.response|half-maximal|dose.{0,40}(?:fit|model)', combined):
             return 'Dose-response model fitting'
@@ -270,7 +284,7 @@ def evidence_headline(role, picked, figure=None):
         if re.search(r"cultur|\btreated\b|incubat", combined):
             return "Culture, treatment and measurement" if re.search(r"assay|measured", combined) else "Culture and treatment conditions"
         if re.search(r"control|normaliz", combined):
-            return "Controls and signal normalization"
+            return "Controls and signal normalization" if "control" in combined and "normaliz" in combined else "Experimental design"
         if re.search(r'assay|measured|replicat', combined):
             return 'Measurement and replication' if 'replicat' in combined else 'Measurement conditions'
         return "Methods evidence"
@@ -361,6 +375,10 @@ def plan_roles(total, has_outline, methods_sentences, results_sentences):
     else:
         results = max(1, int(round(content_slots * 0.55)))
         methods = content_slots - results
+    if methods_sentences and results_sentences and content_slots>=2:
+        results = min(results, results_sentences)
+        methods = min(methods_sentences, content_slots-results)
+        results = content_slots-methods
     roles += ["methods"] * max(methods, 0)
     roles += ["results"] * max(results, 0)
     roles += tail
@@ -436,7 +454,7 @@ def main():
                 continue
             record = {"text": item["text"], "file": doc["name"],
                       "span": [item["start"], item["end"]], "role": role, "strength": strength}
-            if re.match(r"^\s*(?:figure|fig\.?|图)\s*\d", item["text"], re.I):
+            if is_caption(item["text"]):
                 record["caption"] = True
                 caption_sentences.append(record)
                 continue
@@ -449,7 +467,7 @@ def main():
     for item in sentences:
         by_role.setdefault(item["role"], []).append(item)
     for role in by_role:
-        by_role[role].sort(key=lambda item: (bool(re.match(r"^\s*(?:figure|fig\.?|图)\s*\d", item["text"], re.I)),
+        by_role[role].sort(key=lambda item: (bool(is_caption(item["text"])),
                                             -item["strength"], item["span"][0]))
     # Experimental procedures and caveats follow the document's logic, not keyword density.
     for role in ("methods", "limitations"):
@@ -474,12 +492,19 @@ def main():
     if summary.get("duration_minutes"):
         subtitle.append("%s min" % int(summary["duration_minutes"]) if float(summary["duration_minutes"]).is_integer()
                         else "%s min" % summary["duration_minutes"])
+    heading_evidence = []
+    needle = re.sub(r'^Research question:\s*', '', title_text, flags=re.I).strip()
+    for doc in docs:
+        if not needle:break
+        match = re.search(r'\s+'.join(map(re.escape,needle.split())),doc['text'],re.I)
+        if match:
+            heading_evidence=[{'file':doc['name'],'span':list(match.span()),'quote':match.group()}]
+            break
     slides.append({"slide_id": "s1", "role": "title", "title": title_text,
                    "bullets": [" | ".join(subtitle)] if subtitle else [],
                    "notes": ("围绕研究问题和受众，说明本次汇报的核心结论。" if source_is_chinese
                               else "State the question, the audience and the single takeaway of this talk."),
-                   "evidence": [{"file": docs[0]["name"] if docs else "case.json", "span": [0, min(120, len(docs[0]["text"]) if docs else 0)],
-                                 "quote": title_text}]})
+                   'evidence':heading_evidence})
 
     # ---- body pages ------------------------------------------------------
     cursor = {role: 0 for role in by_role}
@@ -618,7 +643,7 @@ def main():
             expected_count = 2
         else:
             if role in ("methods", "results"):
-                expected_count = 3 if role_slots[role] <= 2 else 2
+                expected_count = 4 if role == "methods" and role_slots[role] == 1 else (3 if role_slots[role] <= 2 else 2)
                 position = role_positions.get(role, 0)
                 role_positions[role] = position + 1
                 available = len(by_role.get(role, []))
@@ -626,7 +651,7 @@ def main():
                     even_count = available // role_slots[role] + (1 if position < available % role_slots[role] else 0)
                     expected_count = max(1, min(expected_count, even_count))
             elif role == "limitations":
-                expected_count = 2
+                expected_count = max(1, min(2, len(by_role.get(role, []))))
             else:
                 expected_count = 1
             picked = pull_coherent(role, expected_count)
@@ -745,6 +770,16 @@ def main():
                            "caption": figure.get("caption", ""), "position": position,
                            "credit": "%s | %s" % (figure.get("label") or target, figure.get("page_label") or "source")}
         bound_keys.add(target_key)
+
+    if source_is_chinese:
+        for page in slides:
+            image = page.get('image')
+            if image and image.get('credit'):
+                image['credit'] = re.sub(r'(?i)^figure\s+', '图 ', image['credit']).replace('provided image','原始图件')
+            if page.get('role')=='title':
+                page['bullets'] = [re.sub(r'(?<=\d) min$', ' 分钟', b) for b in page['bullets']]
+    from delivery_design import oral_brief
+    oral_brief(slides)
 
     # dedupe hints by label
     seen, unique_hints = set(), []
