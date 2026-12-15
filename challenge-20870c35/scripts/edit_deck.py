@@ -155,7 +155,10 @@ def insert_image(entries, number, new_path, position="right"):
         "bottom": (int(1.6 * EMU), int(4.0 * EMU), int(10.1 * EMU), int(2.4 * EMU)),
         "full": (int(0.7 * EMU), int(1.4 * EMU), int(11.9 * EMU), int(4.9 * EMU)),
     }
-    box = boxes.get(position, boxes["right"])
+    from pptx_lib import image_box
+    size = ET.fromstring(entries['ppt/presentation.xml']).find('{%s}sldSz' % P)
+    sx, sy = int(size.get('cx')) / 12192000, int(size.get('cy')) / 6858000
+    box = image_box(new_path, tuple(int(v * scale) for v, scale in zip(boxes.get(position, boxes['right']), (sx, sy, sx, sy))))
     picture_fragment = _picture(rid, os.path.basename(new_path), box, shape_id=shape_id)
     wrapper = '<root xmlns:p="%s" xmlns:a="%s" xmlns:r="%s">%s</root>' % (P, A, R, picture_fragment)
     tree.append(ET.fromstring(wrapper)[0])

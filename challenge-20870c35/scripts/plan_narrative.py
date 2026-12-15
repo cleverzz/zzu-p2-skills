@@ -64,7 +64,10 @@ def role_question(role, chinese):
     return pair[0] if chinese else pair[1]
 
 
-def allocate_seconds(slides, duration):
+from talk_design import PROFILES, design
+
+
+def allocate_seconds(slides, duration, kind='peer'):
     if not duration:
         return []
     weights = []
@@ -73,8 +76,16 @@ def allocate_seconds(slides, duration):
         weights.append({"title": 0.65, "outline": 0.55, "methods": 1.15,
                         "problem_methods": 1.25, "results": 1.45,
                         "limitations": 1.05}.get(role, 1.0))
-    total = float(duration) * 60.0
+    weights = [v * PROFILES[kind][4].get(s.get('role'), 1) for v,s in zip(weights,slides)]
+    total = round(float(duration)*60)
     raw = [total * weight / sum(weights) for weight in weights]
+    if total < len(slides)*15:
+        if total < len(slides):
+            raise ValueError('Requested talk is shorter than one second per slide')
+        values = [1 + int((total-len(slides))*w/sum(weights)) for w in weights]
+        for i in sorted(range(len(weights)), key=lambda j: raw[j]-values[j], reverse=True)[:int(total)-sum(values)]:
+            values[i] += 1
+        return values
     values = [max(15, int(round(value / 5.0)) * 5) for value in raw]
     values[-1] += int(total) - sum(values)
     if values[-1] < 15:
@@ -106,7 +117,8 @@ def main():
     slides = spec["slides"]
     original_positions = {id(slide): index for index, slide in enumerate(slides, 1)}
     reordered = False
-    if profile["kind"] == "review" and not spec.get("target_figures") and not spec.get("target_figure"):
+    target_figures = spec.get("target_figures") or ([spec.get("target_figure")] if spec.get("target_figure") else [])
+    if profile['kind'] == 'review' and len(target_figures) <= 1 and not summary.get('edit_requested') and not os.path.isfile(os.path.join(args.workdir,'deck_edit_plan.json')):
         priority = {"title": 0, "conclusion": 1, "conclusion_limitations": 1,
                     "problem": 2, "problem_methods": 3, "methods": 4,
                     "results": 5, "limitations": 6}
@@ -115,7 +127,7 @@ def main():
         reordered = [slide.get("role") for slide in slides] != [slide.get("role") for slide in spec["slides"]]
         spec["slides"] = slides
 
-    timings = allocate_seconds(slides, duration)
+    timings = allocate_seconds(slides, duration, profile['kind'])
     pages, qa_items = [], []
     for index, slide in enumerate(slides, 1):
         seconds = timings[index - 1] if timings else None
@@ -151,8 +163,12 @@ def main():
         qa_items.append(qa)
         slide["qa_ids"] = [qa["id"]]
 
-    for index, slide in enumerate(slides[:-1], 1):
-        if slide.get("role") == "title":
+    for index, slide in enumerate(slides, 1):
+        if summary.get('edit_requested') or os.path.isfile(os.path.join(args.workdir, 'deck_edit_plan.json')):
+            break
+        notes = re.sub(r'\s*(?:Transition: next we examine |下一页转到：).*$', '', slide.get('notes') or '').strip()
+        slide['notes'] = notes
+        if index == len(slides) or slide.get('role') == 'title':
             continue
         next_title = slides[index].get("title") or "the next claim"
         transition = ("下一页转到：%s。" % next_title) if chinese else ("Transition: next we examine %s." % next_title)
@@ -170,6 +186,13 @@ def main():
         "scientific_text_changed": False,
     })
     dump(spec_path, spec)
+    outline = []
+    for i, slide in enumerate(slides, 1):
+        outline.extend(['## %d. %s' % (i, slide.get('title','')), ''])
+        outline.extend('- '+str(point) for point in slide.get('bullets') or [])
+        outline.append('')
+    with open(os.path.join(args.workdir, 'outline.md'), 'w', encoding='utf-8') as handle:
+        handle.write('\n'.join(outline))
 
     plan = {
         "case_id": spec.get("case_id"),
@@ -184,7 +207,10 @@ def main():
         "pages": pages,
         "review_required": "Confirm claim-first ordering, time allocations and scientific emphasis before setting reviewed=true.",
     }
-    dump(os.path.join(args.workdir, "presentation_plan.json"), plan)
+    edit = summary.get('edit_requested') or os.path.isfile(os.path.join(args.workdir,'deck_edit_plan.json'))
+    design(spec, plan, qa_items, chinese, edit)
+    dump(spec_path, spec)
+    dump(os.path.join(args.workdir, 'presentation_plan.json'), plan)
     qa = {"case_id": spec.get("case_id"), "audience": audience, "items": qa_items,
           "answer_policy": "Answers are assembled only from the linked slide and its source evidence; uncertainty stays explicit."}
     dump(os.path.join(args.workdir, "qa_prep.json"), qa)
@@ -192,7 +218,7 @@ def main():
     for item in qa_items:
         lines += ["## %s — slide %d" % (item["id"], item["source_slide"]), "", item["question"], ""]
         lines += ["- " + point for point in item["answer_points"]]
-        lines += ["", item["backup_use"], ""]
+        lines += ['', item['follow_up'], item['answer_boundary'], item['backup_use'], '']
         for evidence in item["evidence"]:
             lines.append("- Source: `%s` span `%s`" % (evidence.get("file"), evidence.get("span")))
         lines.append("")

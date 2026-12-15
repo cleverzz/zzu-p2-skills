@@ -26,7 +26,7 @@ python3 "$SKILL_DIR/scripts/extract_story.py" /app/work --materials /input
 python3 "$SKILL_DIR/scripts/plan_narrative.py" /app/work
 ```
 
-复核 `deck_spec.json`、`presentation_plan.json` 和 `qa_prep.json`：
+复核 `deck_spec.json`、`presentation_plan.json` 和 `qa_prep.json`。如工作单指定目标，填写 `deck_spec.report_goal`；核实 `key_point`、`evidence_strength`、图号及每页起止秒数。`paper_trace.json` 回查来源、图像和页码。标为前人研究的 `prior_work` 单独保留，不能当作本文结果。PDF 裁剪使用 Poppler 或可选 PyMuPDF（Python 3.7 可用 1.22.5）。源图由 `figures.json` 对应编号、原始文件及 SHA-256 交叉检查。
 
 - 按“问题→方法→关键证据→结论/限制”组织，满足准确页数；评审/答辩听众可采用结论先行，但指定多图顺序时不得自动换序。组会突出实验顺序、进度风险与下一决策，评审突出创新、对照和证据强度，非专业听众减少术语铺垫。4 页任务须合并问题+方法、结论+限制，两个组成角色各有来源。
 - 每页 1–5 个短要点，数字、单位、条件和图表编号与原文一致。每页 `evidence[]` 保留 `file/span/quote` 和来源角色；PDF 裁剪须打开确认是目标图且刻度、图例完整。指定 Figure/Fig 必须绑定同编号真实图像，且与本页可见主张或图注一致。

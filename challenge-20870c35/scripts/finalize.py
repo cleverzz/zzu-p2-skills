@@ -62,7 +62,9 @@ def main():
                 dst.write(src.read())
 
     warnings = [c for c in validation.get("checks", []) if c.get("status") in ("warn", "fail")]
-    status = "partial" if validation.get("n_fail", 0) else ("complete_with_warnings" if warnings else "complete")
+    if not validation.get('checks') or 'n_fail' not in validation:
+        warnings.append({'check': 'validation_required', 'status': 'fail'})
+    status = 'partial' if any(c['status']=='fail' for c in warnings) else ('complete_with_warnings' if warnings else 'complete')
 
     gold = page_gold(spec, build, validation)
     with open(os.path.join(args.outdir, "page_gold.json"), "w", encoding="utf-8") as f:
@@ -102,6 +104,7 @@ def main():
                     "speaker_notes": "speaker_notes.md", "deck_spec": "deck_spec.json",
                     "outline": result_outline,
                     "page_gold": "page_gold.json", "provenance": "provenance.json",
+                    "paper_trace": "paper_trace.json" if os.path.isfile(os.path.join(args.outdir,'paper_trace.json')) else None,
                     "presentation_plan": "presentation_plan.json" if plan else None,
                     "qa_prep": "qa_prep.json" if qa else None,
                     "qa_notes": "qa_prep.md" if qa else None,

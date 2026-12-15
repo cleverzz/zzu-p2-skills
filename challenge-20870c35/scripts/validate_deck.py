@@ -40,6 +40,17 @@ def measurements(text):
     return set(re.sub(r"\s+", "", token).casefold() for token in re.findall(pattern, text or "", re.I))
 
 
+def title_supported(quote, excerpt):
+    """Allow a concise scientific title to drop leading report wording."""
+    stop = {"we", "investigated", "investigate", "whether", "the", "a", "an", "overall", "research", "question",
+            "this", "that", "these", "those", "findings", "suggest", "suggests", "our"}
+    tokens = [token for token in re.findall(r"[A-Za-z0-9_+\-]{2,}", quote.casefold()) if token not in stop]
+    if not tokens:
+        return False
+    coverage = sum(1 for token in tokens if token in excerpt.casefold()) / float(len(tokens))
+    return coverage >= 0.75
+
+
 def file_sha256(path):
     digest = hashlib.sha256()
     with open(path, "rb") as handle:
@@ -83,8 +94,13 @@ def main():
     plan = load(os.path.join(args.workdir, "presentation_plan.json"))
     qa = load(os.path.join(args.workdir, "qa_prep.json"))
     pptx = os.path.join(args.outdir, "presentation.pptx")
-    checks, slides = [], spec.get("slides", [])
+    from talk_design import audit_talk
+    slides = spec.get('slides', [])
+    checks = [audit_talk(slides,plan,qa)]
 
+    from deck_integrity import audit_package
+    edit_plan = load(os.path.join(args.workdir, 'deck_edit_plan.json'))
+    checks.extend(audit_package(pptx, args.materials, spec, edit, build, edit_plan, render))
     valid_zip = os.path.isfile(pptx) and zipfile.is_zipfile(pptx)
     names, bad_xml, empty_bodies, duplicate_ids = [], [], [], []
     duplicate_overrides, duplicate_relationship_ids, missing_relationship_targets = [], [], []
@@ -193,6 +209,11 @@ def main():
     source_anchor_errors, source_hash_errors = [], []
     source_text = {}
     source_cache = load_source_cache(args.workdir, spec)
+    from paper_evidence import assess
+    paper_check, trace_pages = assess(spec, summary, source_cache, load(os.path.join(args.workdir,'figures.json')), args.materials, edit)
+    checks.append(paper_check)
+    with open(os.path.join(args.outdir,'paper_trace.json'),'w',encoding='utf-8') as f:
+        json.dump({'case_id':spec.get('case_id'),'pages':trace_pages,'check':paper_check},f,ensure_ascii=False,indent=2)
     material_paths = {}
     for material in summary.get("materials", []):
         name = material.get("name")
@@ -257,7 +278,7 @@ def main():
             if not item.get("file") or not isinstance(item.get("span"), list):
                 evidence_errors.append("s%d:bad-evidence" % index)
         quotes = [item.get("quote", "") for item in evidence if item.get("quote")]
-        if slide.get("role") not in ("title", "outline"):
+        if slide.get("role") != "outline" or any(item.get("quote") for item in evidence):
             for item in evidence:
                 quote = str(item.get("quote") or "").strip()
                 if not quote:
@@ -280,20 +301,31 @@ def main():
                 excerpt = re.sub(r"(?<=[A-Za-z])-\s+(?=[a-z])", "-", excerpt)
                 normalized_quote = re.sub(r"(?<=[A-Za-z])-\s+(?=[a-z])", "-", normalized_quote)
                 if not excerpt or normalized_quote not in excerpt:
-                    source_anchor_errors.append(label + ":quote-not-in-span")
+                    if slide.get("role") == "title" and title_supported(normalized_quote, excerpt):
+                        source_checked += 1
+                    else:
+                        source_anchor_errors.append(label + ":quote-not-in-span")
                 else:
                     source_checked += 1
         if evidence and not quotes and slide.get("role") != "outline":
             quote_missing.append("s%d" % index)
         allowed = " ".join(quotes)
         if allowed:
-            claim_texts = [str(slide.get("title") or "")] + bullets
+            claim_texts = [str(slide.get('title') or '')] + ([] if slide.get('role') == 'title' else bullets)
+            claim_texts.extend(str(v) for v in slide.get('bullets_right') or [])
+            caption = (slide.get('image') or {}).get('caption')
+            if caption:
+                claim_texts.append(str(caption))
+            spoken = re.split(r'(?:Evidence:|证据：|Transition:|下一页转到：|\[Cue\]|\[讲解提示\])', slide.get('notes') or '', maxsplit=1, flags=re.I)[0]
+            unsupported = measurements(spoken) - measurements(allowed)
+            if unsupported and slide.get('role') not in ('title', 'outline'):
+                measurement_errors.append('s%d: unsupported note measurements %s' % (index, ','.join(sorted(unsupported))))
             for claim in claim_texts:
                 missing = sorted(numbers(claim) - numbers(allowed))
-                if missing and slide.get("role") != "title":
+                if missing and slide.get("role") != "outline":
                     numeric_errors.append("s%d:%s not in evidence" % (index, ",".join(missing)))
                 missing_measurements = sorted(measurements(claim) - measurements(allowed))
-                if missing_measurements and slide.get("role") != "title":
+                if missing_measurements and slide.get("role") != "outline":
                     measurement_errors.append("s%d:%s not in evidence" % (index, ",".join(missing_measurements)))
 
         evidence_roles = {item.get("role") for item in evidence if item.get("role")}
@@ -332,7 +364,8 @@ def main():
                 else:
                     image_errors.append("s%d" % index)
             label = str(image.get("label") or image.get("name") or "").lower()
-            if label and quotes and label.replace("fig.", "figure") not in " ".join(quotes).lower():
+            cited_labels = {figure_key(match) for match in re.findall(r'(?:figure|fig\.?|图)\s*0*\d+[a-z]?', ' '.join(quotes), re.I)}
+            if label and quotes and figure_key(label) not in cited_labels and label not in ' '.join(quotes).lower():
                 image_errors.append("s%d:label-not-in-evidence" % index)
             image_key = figure_key(image.get("label") or image.get("name"))
             visible = " ".join([str(slide.get("title") or "")] + bullets + [str(image.get("caption") or "")])
@@ -392,9 +425,24 @@ def main():
         timing_errors.append("missing plan, audience mismatch or wrong page inventory")
     if expected_seconds and plan.get("total_planned_seconds") != expected_seconds:
         timing_errors.append("planned seconds do not equal requested duration")
-    for index, slide in enumerate(slides, 1):
-        if expected_seconds and not isinstance(slide.get("planned_seconds"), int):
-            timing_errors.append("s%d:missing planned_seconds" % index)
+    pages = plan.get('pages') or []
+    if summary.get('duration_minutes') and summary['duration_minutes'] != spec.get('duration_minutes'):
+        timing_errors.append('task duration differs from deck')
+    if summary.get('slide_count') and summary['slide_count'] != len(slides):
+        timing_errors.append('task slide count differs from deck')
+    if summary.get('audience') and summary['audience'] != spec.get('audience'):
+        timing_errors.append('task audience differs from deck')
+    seconds = 0
+    for index, (slide, page) in enumerate(zip(slides, pages), 1):
+        time = page.get('planned_seconds')
+        if expected_seconds and (type(time) is not int or time <= 0 or time != slide.get('planned_seconds')):
+            timing_errors.append('s%d: invalid time or inconsistent page allocation' % index)
+        if type(time) is int:
+            seconds += time
+        if page.get('slide') != index or page.get('role') != slide.get('role') or page.get('one_claim') != slide.get('title'):
+            timing_errors.append('s%d: stale page order or title' % index)
+    if expected_seconds and seconds != expected_seconds:
+        timing_errors.append('sum of page allocations differs from task')
     checks.append({"check": "audience_and_timing_plan", "status": "fail" if timing_errors else "pass",
                    "errors": timing_errors, "requested_seconds": expected_seconds,
                    "planned_seconds": plan.get("total_planned_seconds")})
@@ -411,6 +459,8 @@ def main():
         actual_qa_slides.add(number)
         slide = slides[number - 1]
         allowed_answers = {str(value) for value in (slide.get("bullets") or []) + [slide.get("title") or ""]}
+        if any(e not in (slide.get('evidence') or []) for e in item.get('evidence') or []):
+            qa_errors.append('s%d: Q&A evidence differs from slide evidence' % number)
         if not item.get("question") or not item.get("answer_points") or not item.get("evidence"):
             qa_errors.append("s%d:incomplete Q&A or evidence" % number)
         if any(str(point) not in allowed_answers for point in item.get("answer_points") or []):
