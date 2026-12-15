@@ -295,6 +295,8 @@ def main():
         return item
 
     unreadable = []
+    parallel = loop = False
+    terminals = []
     for m in materials:
         text = read_material(m["path"])
         if not text.strip(" \t\r\n\f"):
@@ -461,11 +463,21 @@ def main():
                           "inferred": False,
                           "source": {"file": m["name"], "span": [recycle.start(), recycle.end()]}})
 
-        parallel = bool(re.search(r"同时|并行|meanwhile|in parallel", text, re.I))
-        loop = bool(re.search(r"回流|循环|重复|repeat|recycle", text, re.I))
-        terminal = bool(re.search(
-            r"结束|终止|终止条件|\buntil\b[^.\n]{0,40}\b(?:complete|completed|finish|finished|end|done)\b",
-            text, re.I))
+            start = max(text.rfind(c, 0, recycle.start()) for c in '。；;\n') + 1
+            condition = re.search(r'(?:若|如果|当|如(?=.{1,16}则)|\bif\b|\bwhen\b)[^。；;\n]*', text[start:recycle.start()], re.I)
+            if condition:
+                label = re.split(r'[，,](?!\d)', condition.group().strip(), maxsplit=1)[0].rstrip('：: ')
+                edges[-1]['condition'] = label
+                edges[-1]['source']['span'][0] = start + condition.start()
+
+        parallel |= bool(re.search(r"同时|并行|meanwhile|in parallel", text, re.I))
+        loop |= bool(re.search(r"回流|循环|重复|repeat|recycle", text, re.I))
+        if file_steps:
+            for match in re.finditer(r'(?<!未)(?<!不)(?:结束|终止)|\buntil\b[^.\n]{0,40}\b(?:complete|completed|finish|finished|end|done)\b|\b(?:stop|end|terminate)\b(?=\s*(?:[.!]|$|if\b|when\b))', text, re.I):
+                if match.start() < file_steps[-1]['source']['span'][0]:
+                    continue
+                terminals.append({'file': m['name'], 'span': list(match.span())})
+                break
 
     uniq, es = set(), []
     for e in edges:
@@ -519,9 +531,8 @@ def main():
            "unreadable_materials": unreadable,
            "role_candidates": role_candidates, "roles": {},
            "parallel_groups": [], "reviewed": False, "change_records": [],
-           "structure_hints": {"parallel": parallel if "parallel" in dir() else False,
-                               "loop": loop if "loop" in dir() else False,
-                               "terminal": terminal if "terminal" in dir() else False},
+           "terminal_sources": [dict(t, version=versions.get(t['file'])) for t in terminals],
+           "structure_hints": {"parallel": parallel, "loop": loop, "terminal": bool(terminals)},
            "notes": "only stated connections; direction from flow words; steps numbered by first mention"}
     p = os.path.join(a.workdir, "rig_structure.json")
     with open(p, "w", encoding="utf-8") as f:

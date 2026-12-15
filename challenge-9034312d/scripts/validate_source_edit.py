@@ -45,6 +45,26 @@ def main():
                     for k in ("text_nodes", "paths", "lines", "rects"))
     checks.append({"check": "source_preservation", "status": "pass" if preserved else "fail",
                    "original_copy_present": original_exists, "details": preservation})
+    import edit_source
+    original = os.path.join(args.outdir, 'source_original.svg')
+    plan = load(os.path.join(args.outdir, 'source_edit_plan.json'))
+    try:
+        with open(original, encoding='utf-8') as handle:
+            replay = handle.read()
+        for operation in plan['operations']:
+            kind = operation['op']
+            if kind not in ('set_attribute', 'set_text', 'replace_text', 'recolor_marker', 'reverse_line'):
+                raise ValueError(kind)
+            replay, _ = getattr(edit_source, kind)(replay, operation)
+        with open(svg_path, encoding='utf-8') as handle:
+            matches = replay == handle.read()
+        matches = matches and len(plan['operations']) == len(operations) and \
+            edit_source.sha256(original) == report.get('source_sha256') and \
+            edit_source.sha256(svg_path) == report.get('edited_sha256')
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        matches = False
+    checks.append({'check': 'edit_plan_replay', 'status': 'pass' if matches else 'fail',
+                   'note': 'Original plus planned changes must reproduce the delivered SVG exactly.'})
     if os.path.exists(svg_path):
         text = open(svg_path, encoding="utf-8").read()
         editable = len(re.findall(r"<text\b", text)) > 0

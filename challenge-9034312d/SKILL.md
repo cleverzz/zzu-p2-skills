@@ -20,7 +20,7 @@ description: 从实验装置清单、装配说明、工艺步骤、材料流向�
 2. **一个部件只画一次**：论文里"the bioreactor outlet port"与清单里的"5 L bioreactor"是同一实体。抽取会把连接端点归并到清单标签，归并记录在 `rig_structure.json.part_aliases`，validation 以 `apparatus_aliases` 提示逐条复核；有歧义的同名部件（两个同型号反应器）不自动合并，写入 `apparatus_ambiguities`。
 3. **流向方向可检验**：方向词（流入/流出/进入/通向/回流/feeds into）映射箭头方向；明确的 `outlet → inlet` 即使使用 `connects to` 也画正向箭头，`inlet → outlet` 画反向箭头。`withdrawn from`、`sampled from`、`取样自` 这类反向动词交换端点；同一句里 `and passed to the valve` 的续接会接成同一条链的下一条边。校验检查无断头、接口方向丢失及反向冲突（来源明示的回流对不算冲突）。
 4. **步骤编号与正文一致**：每份材料独立确定步骤和顺序边，禁止把上一份材料的末步连到下一份材料的首步；同号步骤跨文件不视为后文引用。后文的"回流至步骤3"是回边而不是第 10 个步骤，抽取写入 `step_references` 并生成 `direction=back` 的回流边。中文数字（步骤一/第一阶段）与英文 Step N 均可识别。
-5. **结构语义**：并行（"同时/并行/meanwhile"分支）、循环（"回流/循环/repeat"回边）、终止（"结束/终止/until"终止节点）自动识别并在图例注明。
+5. **结构复核**：`structure_hints` 只提示候选。按原文确认连续并行组，如 `parallel_groups=[["step5","step6"]]`，核对分支前后步骤；不连续、条件分支须单独核对显式边，不能按编号强接。检查 `terminal_sources` 和终止步骤，多个独立协议分开制图。核对回流边的 `condition`、单位与 `source.span`，需要时扩展区间覆盖完整条件。校验失败时先查 `svg_edge_integrity.errors` 中的箭头和端点，修正工作单后重建、重新导出。`rig_layout.json.rendered_edges` 保存最终流程/路线连线，交付结构的 `candidate_edges` 留存抽取候选。
 6. **可编辑与导出**：SVG 真文字、按部件/步骤/阶段分 `<g>`、每个元素带 `<!-- src -->` 来源注释；`source` 字段含 `file/span/version`（材料 sha256 前 12 位），`result.json` 的 `element_coverage` 逐一给出六类要素（科学实体、空间关系、数据编码、图例、可编辑源、导出格式）的对应证据，`exports_detail` 记录每个导出件的像素、DPI、矢量状态、页面宽度与实测字号。
 
 ## 900 秒交付优先级
@@ -79,7 +79,7 @@ PDF 必须用 PDF 文本工具实际读取；`.docx`、`.html`、`.csv` 等材�
 
 ## 三种图型的构建要点
 
-- **apparatus**：部件来源可以是清单行、叙述式清单（`equipped with`、`consists of`、`consisting of`、`composed of`、`made up of`、`配备`、`由…组成`）、图注、表格行，以及**只含设备参数句的文本**（如 `pump flow rate was 12 mL/min`，泵也作为来源实体保留）。Markdown/制表符/CSV 表只取像设备名的单元格。带数量的标签（`5 L bioreactor`）优先，后文短名归并到它。物料标 `role=material`，画成虚线胶囊，`figure_summary` 分别计数部件与物料流。部件按依赖关系分列，列内用重心法排序并纵向居中；来源写的 top/bottom/left/right 优先决定接口方位；接口圆点与外接标签分居本体两侧。参数显示在部件名下方。跨列长连接走空白通道和上方走廊；被判穿本体时自动改走走廊。构建时对 1.0/1.25/1.55 倍列距各算一次几何，取真实冲突最少的一版。图例只列出本图实际出现的连接、流向、接口和物料类型。
+- **apparatus**：部件来源可以是清单行、叙述式清单（`equipped with`、`consists of`、`consisting of`、`composed of`、`made up of`、`配备`、`由…组成`）、图注、表格行，以及**只含设备参数句的文本**（如 `pump flow rate was 12 mL/min`，泵也作为来源实体保留）。Markdown/制表符/CSV 表只取像设备名的单元格。带数量的标签（`5 L bioreactor`）优先，后文短名归并到它。物料标 `role=material`，画成虚线胶囊，`figure_summary` 分别计数部件与物料流。部件按依赖关系分列，列内用重心法排序并纵向居中；来源写的 top/bottom/left/right 优先决定接口方位；接口圆点与外接标签分居本体两侧。参数显示在部件名下方。接口文字按管线、部件与已放置标签的空间选择位置，顶部接口预留文字间隔。跨列长连接走空白通道和上方走廊；被判穿本体时尝试改走走廊。成图后 `svg_edge_integrity` 从 SVG 读取文字与管线路径，按估算字宽复核；遇到 `port_label_obstruction` 或 `pipe intersects text` 时调整相邻部件位置、重新生成并检查实际字体渲染。构建时对 1.0/1.25/1.55 倍列距各算一次几何，取真实冲突最少的一版。图例只列出本图实际出现的连接、流向、接口和物料类型。
 - **flow**：每个方框显示编号徽标与**步骤原文**（按宽度折行），不是只有"步骤 N"。并行组成员同排并列，前后自动汇合；`direction=back` 的边画成右侧虚线回路并标注"回流"；材料声明终止条件时补终止节点，由末级步骤汇入；图例只列出图中实际出现的分支类型。步骤 ≥8 时自动收紧行距（间隙 66→30 单位、最小框高 62→50），9 步在 174 mm 双栏下总高 238 mm、字号 7.26 pt，落在 A4 正文高度内；超过 260 mm 时 `fits_a4_text_block=false` 并建议拆面板或加宽版面。
 - **route**：分别解析并显示阶段名、`目标：`、`输入：`、`输出：`、`方法：` 与里程碑菱形，字段不再混入方法或里程碑。文字按列宽折行，不静默截断；相邻阶段连实线箭头并标注"顺序按材料列举"，只有明确依赖才可写成 source-stated progression；跨阶段依赖从顶部走廊绕行。`route_field_coverage` 检查五类字段是否进入渲染审计。
 

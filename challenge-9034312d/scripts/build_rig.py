@@ -72,7 +72,16 @@ def build_flow(st, a):
     compact = len(steps) >= 8
     gap = 30.0 if compact else 66.0
     min_box = 50.0 if compact else 62.0
-    parallel_groups = [group for group in (st.get("parallel_groups") or []) if len(group) > 1]
+    keys = ['step%d' % s['n'] for s in steps]
+    parallel_groups = []
+    used = set()
+    for group in st.get('parallel_groups') or []:
+        indices = [i for i, key in enumerate(keys) if key in group]
+        if (len(indices) == len(group) > 1 and not used.intersection(group) and
+                indices[-1] - indices[0] == len(indices) - 1 and
+                len({steps[i]['source'].get('file') for i in indices}) == 1):
+            parallel_groups.append(group)
+            used.update(group)
     group_of = {name: tuple(group) for group in parallel_groups for name in group}
     terminal = bool(st["structure_hints"].get("terminal"))
     cjk = has_cjk(" ".join(s["text"] for s in steps))
@@ -91,7 +100,7 @@ def build_flow(st, a):
                       "width": width, "height": height, "number": step["n"]})
     if terminal:
         nodes.append({"name": "END", "label": "结束 / End", "text": "结束 / End", "lines": ["结束 / End"],
-                      "source": {}, "width": 150, "height": 52, "number": None})
+                      "source": (st.get('terminal_sources') or [{}])[0], "width": 150, "height": 52, "number": None})
     by_name = {node["name"]: node for node in nodes}
 
     # Vertical placement: parallel members share a row.
@@ -133,40 +142,28 @@ def build_flow(st, a):
             if same_group:
                 continue
             forward.append(edge)
-    # Branch from the step before a group and merge into the step after it.
-    ordered_names = [node["name"] for node in nodes if node["name"] != "END"]
-    for group in parallel_groups:
-        members = [name for name in ordered_names if name in group]
-        if not members:
+    for edge in list(forward):
+        if edge.get('verb') != '然后/顺序':
             continue
-        first = ordered_names.index(members[0])
-        last = ordered_names.index(members[-1])
-        if last - first + 1 != len(members):
-            # Non-adjacent members would need invented merge edges; leave them as
-            # separate rows and let the Agent re-check the group.
-            continue
-        previous = ordered_names[first - 1] if first > 0 else None
-        following = ordered_names[last + 1] if last + 1 < len(ordered_names) else None
-        if previous:
-            for member in members:
-                forward.append({"from": previous, "to": member, "kind": "sequence",
-                                "direction": "forward", "verb": "parallel branch",
-                                "source": by_name[member]["source"]})
-        if following:
-            for member in members:
-                forward.append({"from": member, "to": following, "kind": "sequence",
-                                "direction": "forward", "verb": "parallel merge",
-                                "source": by_name[member]["source"]})
-    # Terminal node receives every leaf step.
+        for start in group_of.get(edge['from'], [edge['from']]):
+            for end in group_of.get(edge['to'], [edge['to']]):
+                if (start, end) == (edge['from'], edge['to']):
+                    continue
+                src, dest = by_name[start]['source'], by_name[end]['source']
+                if src.get('file') == dest.get('file') and src.get('span') and dest.get('span'):
+                    evidence = dict(src, span=[src['span'][0], dest['span'][1]])
+                    forward.append(dict(edge, **{'from': start, 'to': end, 'source': evidence,
+                                                  'verb': 'parallel branch' if end in group_of else 'parallel merge'}))
     if terminal:
-        targets = {edge["to"] for edge in forward}
-        leaves = [name for name in ordered_names if name not in targets]
-        if not leaves:
-            leaves = [ordered_names[-1]] if ordered_names else []
-        for leaf in leaves:
-            forward.append({"from": leaf, "to": "END", "kind": "sequence",
-                            "direction": "forward", "verb": "termination",
-                            "source": by_name[leaf]["source"]})
+        outgoing = {edge['from'] for edge in forward}
+        sources = {s['file']: s for s in st.get('terminal_sources', [])}
+        for leaf in keys:
+            src = by_name[leaf]['source']
+            if leaf in outgoing or (sources and src.get('file') not in sources):
+                continue
+            forward.append({'from': leaf, 'to': 'END', 'kind': 'sequence',
+                            'direction': 'forward', 'verb': 'termination',
+                            'source': sources.get(src.get('file'), src)})
 
     unique, seen = [], set()
     for edge in forward:
@@ -180,7 +177,7 @@ def build_flow(st, a):
     max_right = max(pos[0] + by_name[name]["width"] / 2 for name, pos in positions.items())
     min_left = min(pos[0] - by_name[name]["width"] / 2 for name, pos in positions.items())
     loop_channel = max_right + 40
-    width = int(max_right - min_left + 200 + 46 * max(1, len(loops)))
+    width = max(530, int(max_right - min_left + 124 + 122 * len(loops)))
     height = int(cursor + 150)
     margin = int(-min_left + 60)
 
@@ -212,7 +209,7 @@ def build_flow(st, a):
                    '<title>%s → %s</title></path>' % (d, esc(source["label"]), esc(target["label"])))
     for index, edge in enumerate(loops):
         source, target = by_name[edge["from"]], by_name[edge["to"]]
-        channel = loop_channel + 26 * index
+        channel = loop_channel + 122 * index
         x1, y1 = positions[edge["from"]][0] + source["width"] / 2, positions[edge["from"]][1] + source["height"] / 2
         x2, y2 = positions[edge["to"]][0] + target["width"] / 2, positions[edge["to"]][1] + target["height"] / 2
         d = "M %.1f %.1f L %.1f %.1f L %.1f %.1f L %.1f %.1f" % (x1, y1, channel, y1, channel, y2, x2, y2)
@@ -221,9 +218,11 @@ def build_flow(st, a):
         svg.append('<path d="%s" fill="none" stroke="#b2182b" stroke-width="1.6" stroke-dasharray="6,4" '
                    'marker-end="url(#arr-back)"><title>%s</title></path>' %
                    (d, esc(edge.get("verb") or "recycle")))
-        label = "回流 / recycle" if legend_lang else "recycle"
-        svg.append('<text x="%.1f" y="%.1f" font-size="12" fill="#b2182b">%s</text>' %
-                   (channel + 6, (y1 + y2) / 2, esc(label)))
+        label = '回流' if legend_lang else 'Recycle'
+        labels = [label] + (wrap_units(edge['condition'], 17) if edge.get('condition') else [])
+        for row, value in enumerate(labels):
+            svg.append('<text x="%.1f" y="%.1f" font-size="12" fill="#b2182b">%s</text>' %
+                       (channel + 6, (y1 + y2) / 2 + (row - (len(labels)-1)/2) * 16, esc(value)))
     svg.append('</g>')
 
     svg.append('<g id="nodes">')
@@ -282,7 +281,7 @@ def build_flow(st, a):
 
     with open(os.path.join(a.outdir, "rig.svg"), "w", encoding="utf-8") as handle:
         handle.write("\n".join(svg))
-    audit = {"mode": "flow",
+    audit = {"mode": "flow", "rendered_edges": forward + loops,
              "step_numbers": [s["n"] for s in steps],
              "step_text_rendered": all(node["lines"] for node in nodes if node["name"] != "END"),
              "steps_rendered": sum(1 for name in positions if name.startswith("step")),
@@ -378,6 +377,12 @@ def build_route(st, a):
             edges.append({"from": left_phase["id"], "to": right_phase["id"], "kind": "depends_on",
                           "direction": "forward", "verb": "stage listing order", "inferred": False,
                           "basis": "stage_listing_order", "source": right_phase.get("source", {})})
+    lane = 0
+    extra = max(0, len(edges) - 2) * 16 if any(abs(positions[e['from']][0] - positions[e['to']][0]) > BOX_W + GAP + 1 for e in edges) else 0
+    top += extra
+    max_bottom += extra
+    for pos in positions.values():
+        pos[1] = top
     width = int(max(total_w + 140, 660))
     height = int(max_bottom + 200)
     svg = ['<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="%d 0 %d %d" '
@@ -394,14 +399,16 @@ def build_route(st, a):
         source, target = positions[edge["from"]], positions[edge["to"]]
         step = abs(order[edge["from"]] - order[edge["to"]])
         ylink = top + 24
+        sign = 1 if target[0] > source[0] else -1
         if step == 1:
-            x1 = source[0] + BOX_W / 2
-            x2 = target[0] - BOX_W / 2
+            x1 = source[0] + sign * BOX_W / 2
+            x2 = target[0] - sign * BOX_W / 2
             points = [(x1, ylink), (x2, ylink)]
         else:
-            corridor = top - 34 - 16 * index
-            x1 = source[0] + BOX_W / 2 - 20
-            x2 = target[0] - BOX_W / 2 + 20
+            corridor = top - 34 - 16 * lane
+            lane += 1
+            x1 = source[0] + sign * (BOX_W / 2 - 20)
+            x2 = target[0] - sign * (BOX_W / 2 - 20)
             points = [(x1, top), (x1, corridor), (x2, corridor), (x2, top)]
         d = "M " + " L ".join("%.1f %.1f" % point for point in points)
         src = edge.get("source", {})
@@ -468,7 +475,7 @@ def build_route(st, a):
 
     with open(os.path.join(a.outdir, "rig.svg"), "w", encoding="utf-8") as handle:
         handle.write("\n".join(svg))
-    audit = {"mode": "route",
+    audit = {"mode": "route", "rendered_edges": edges, "box_width": BOX_W,
              "step_numbers": [s["n"] for s in st.get("steps", [])],
              "loop_edges": [], "parallel_groups": [], "parallel_layout": False,
              "positions": {pid: [round(value, 1) for value in pos] for pid, pos in positions.items()},

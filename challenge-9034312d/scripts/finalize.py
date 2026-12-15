@@ -60,9 +60,10 @@ def write_mapping(path, er):
                      "; ".join(map(str, phase.get("milestones") or [])) or "—",
                      source_label(phase.get("source"))))
     for edge in er.get("edges", []):
-        rows.append("| %s→%s | %s | %s（%s） | %s |" %
-                    (str(edge.get("from")).replace("|", "/"), str(edge.get("to")).replace("|", "/"),
-                     edge.get("kind"), edge.get("verb", ""), edge.get("direction", "unspecified"),
+        arrow = {'reverse': '←', 'unspecified': '—'}.get(edge.get('direction', 'unspecified'), '→')
+        rows.append("| %s%s%s | %s | %s（%s） | %s |" %
+                    (str(edge.get("from")).replace("|", "/"), arrow, str(edge.get("to")).replace("|", "/"),
+                     edge.get("kind"), ' '.join(filter(None, [edge.get('condition'), edge.get('verb')])), edge.get("direction", "unspecified"),
                      source_label(edge.get("source"))))
     for inset in er.get("insets", []):
         rows.append("| %s | 局部放大 | 目标：%s | %s |" %
@@ -201,6 +202,9 @@ def main():
     edit = load(os.path.join(args.outdir, "source_edit_report.json"), {})
     edit_mode = bool(edit)
 
+    if not edit_mode and 'rendered_edges' in layout:
+        er['candidate_edges'] = er.get('edges', [])
+        er['edges'] = layout['rendered_edges']
     if not edit_mode or er:
         with open(os.path.join(args.outdir, "rig_structure.json"), "w", encoding="utf-8") as f:
             json.dump(er, f, ensure_ascii=False, indent=2)
@@ -208,7 +212,9 @@ def main():
     if os.path.exists(os.path.join(args.outdir, "rig.svg")) and "rig.svg" not in exports:
         exports.insert(0, "rig.svg")
     warnings = [c for c in validation.get("checks", []) if c.get("status") in ("warn", "fail")]
-    fails = validation.get("n_fail", 0)
+    if not validation.get('checks') or 'n_fail' not in validation:
+        warnings.append({'check': 'validation_required', 'status': 'fail', 'note': 'Run validation before finalizing.'})
+    fails = validation.get('n_fail', 0) or any(c['status'] == 'fail' for c in warnings)
     status = "partial" if fails else ("complete_with_warnings" if warnings else "complete")
 
     source_files = []

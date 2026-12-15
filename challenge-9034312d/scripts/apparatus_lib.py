@@ -656,6 +656,46 @@ def layout_ranks(names, edges):
     return rank
 
 
+def text_box(text, x, y, size, anchor='middle', bold=False):
+    units = sum(1.04 if text_units(c) == 2 or c in 'WM@%' else
+                .33 if c in ' ilI.,:;|' else .73 if c.isupper() or c in 'mw' else .59
+                for c in text)
+    width = units * size * (1.08 if bold else 1)
+    center = x + {'start': .5, 'middle': 0, 'end': -.5}[anchor] * width
+    return {'x': center, 'y': y - size * .36, 'width': width + 6, 'height': size * 1.2 + 3}
+
+
+def place_ports(geom, bindings):
+    fixed = list(geom['headings']) + list(geom['bodies'].values())
+    ports = [p for group in geom['ports'].values() for p in group]
+    fixed.extend(dict(x=p['x'], y=p['y'], width=12, height=12) for p in ports)
+    lines = [seg for edge in bindings for seg in edge['segments']]
+    issues = []
+    for port in sorted(ports, key=lambda p: -text_units(p['name'])):
+        px, py, side = port['x'], port['y'], port['side']
+        candidates = []
+        if side in ('left', 'right'):
+            sign = 1 if side == 'right' else -1
+            for dy in (-9, 21, -19, 31, -31, 43, -43, 55):
+                candidates.append((px + sign * 9, py + dy, 'start' if sign > 0 else 'end'))
+        else:
+            sign = -1 if side == 'top' else 1
+            for gap in (19, 32, 44):
+                for offset, anchor in ((10, 'start'), (-10, 'end'), (0, 'middle')):
+                    candidates.append((px + offset, py + 6 + sign * gap, anchor))
+        def penalty(candidate):
+            rect = text_box(port['name'], *candidate[:2], 16, candidate[2])
+            return (sum(boxes_overlap(rect, item) for item in fixed) * 3 +
+                    sum(segment_hits_box(a, b, rect) for a, b in lines))
+        chosen = min(candidates, key=penalty)
+        if penalty(chosen):
+            issues.append({'type': 'port_label_obstruction', 'port': port['name'], 'id': port.get('id')})
+        x, y, anchor = chosen
+        port['label_position'] = [x, y, anchor]
+        fixed.append(text_box(port['name'], x, y, 16, anchor))
+    return issues
+
+
 def render_apparatus(st, outdir, title=None):
     """Render an editable apparatus SVG with audited geometry.
 
@@ -743,9 +783,12 @@ def render_apparatus(st, outdir, title=None):
         body_height = max(body_height, 52 + 26 * max(0, vertical_count - 1))
         body_sizes[name] = (body_width, body_height)
 
+    def top_space(name):
+        return 42 if side_counts_by_name[name]['top'] else 0
+
     def box_height(name):
         return 18 + 22 * len(labels[name]) + 20 * len(parameter_lines[name]) + \
-            14 + body_sizes[name][1] + 18
+            14 + body_sizes[name][1] + 18 + top_space(name)
 
     def order_columns():
         """Barycentre sweep: put parts next to the neighbours they connect to."""
@@ -790,15 +833,23 @@ def render_apparatus(st, outdir, title=None):
                 positions[name] = (float(value[0]), float(value[1]))
         boxes = {name: {"x": positions[name][0], "y": positions[name][1],
                         "width": 230, "height": box_height(name)} for name in names}
-        bodies, ports = {}, {}
+        bodies, ports, headings = {}, {}, []
         for part in parts:
             name = part["name"]
             x, y = positions[name]
             body_width, body_height = body_sizes[name]
             box = boxes[name]
             body_y = box["y"] - box["height"] / 2 + 18 + 22 * len(labels[name]) + \
-                20 * len(parameter_lines[name]) + 14 + body_height / 2
+                20 * len(parameter_lines[name]) + 14 + body_height / 2 + top_space(name)
             bodies[name] = {"x": x, "y": body_y, "width": body_width, "height": body_height}
+            if symbol_of(part) not in ('unit', 'stream'):
+                baseline = y - box['height'] / 2 + 32
+                for line in labels[name]:
+                    headings.append(text_box(line, x, baseline, 18, bold=True))
+                    baseline += 22
+                for line in parameter_lines[name]:
+                    headings.append(text_box(line, x, baseline, 16))
+                    baseline += 20
             side_indices = {side: 0 for side in ("left", "right", "top", "bottom")}
             records = []
             for item in port_items_by_name[name]:
@@ -826,7 +877,7 @@ def render_apparatus(st, outdir, title=None):
                                 "x": px, "y": py, "source": port.get("source", {}),
                                 "side_conflict": bool(port.get("side_conflict"))})
             ports[name] = records
-        return {"positions": positions, "boxes": boxes, "bodies": bodies, "ports": ports,
+        return {"positions": positions, "boxes": boxes, "bodies": bodies, "ports": ports, "headings": headings,
                 "column_gap": column_gap, "row_gap": row_gap}
 
     def find_port(geom, name, ref):
@@ -916,6 +967,26 @@ def render_apparatus(st, outdir, title=None):
             else:
                 middle = (x1 + x2) / 2
                 points = [(x1, y1), (middle, y1), (middle, y2), (x2, y2)]
+            if target_port and target_port['side'] in ('top', 'bottom'):
+                ty = y2 + (-10 if target_port['side'] == 'top' else 10)
+                mid = channel_x(ranks[right] - (1 if x1 < x2 else 0), geom)
+                points = [(x1, y1), (mid, y1), (mid, ty), (x2, ty), (x2, y2)]
+            elif target_port and ((target_port['side'] == 'right' and x1 < x2) or
+                                  (target_port['side'] == 'left' and x1 > x2)):
+                body = geom['bodies'][right]
+                lane = max(y1, body['y'] + body['height'] / 2 + 16)
+                turn = x2 + (18 if x1 < x2 else -18)
+                mid = (x1 + 2 * body['x'] - x2) / 2
+                points = [(x1, y1), (mid, y1), (mid, lane), (turn, lane), (turn, y2), (x2, y2)]
+            if any(segment_hits_box(a, b, rect) for a, b in zip(points, points[1:]) for rect in geom['headings']):
+                for offset in (12, -12, 24, -24, 36, -36):
+                    trial = [points[0]] + [(x + offset if x == points[1][0] else x, y)
+                                           for x, y in points[1:-1]] + [points[-1]]
+                    if all((a[0] == b[0] or a[1] == b[1]) and
+                           not any(segment_hits_box(a, b, rect) for rect in geom['headings'])
+                           for a, b in zip(trial, trial[1:])):
+                        points = trial
+                        break
             record(edge, points, source_port, target_port)
 
         for index, edge in enumerate(loop_edges):
@@ -951,15 +1022,9 @@ def render_apparatus(st, outdir, title=None):
                             issues.append({"type": "edge_crosses_node_body",
                                            "edge": [binding["from"], binding["to"]],
                                            "node": other})
-        for name, ports in geom["ports"].items():
-            for side in ("top", "bottom"):
-                candidates = sorted((port for port in ports if port["side"] == side),
-                                    key=lambda port: port["x"])
-                for left, right in zip(candidates, candidates[1:]):
-                    needed = 4 * (text_units(left["name"]) + text_units(right["name"])) + 12
-                    if abs(right["x"] - left["x"]) < needed:
-                        issues.append({"type": "port_label_overlap", "part": name,
-                                       "ports": [left["name"], right["name"]], "side": side})
+        for binding in bindings:
+            if any(segment_hits_box(a, b, rect) for a, b in binding['segments'] for rect in geom['headings']):
+                issues.append({'type': 'edge_crosses_text', 'edge': [binding['from'], binding['to']]})
         return issues
 
     best = None
@@ -978,6 +1043,7 @@ def render_apparatus(st, outdir, title=None):
                 retry_issues = audit(geom, retry_bindings)
                 if len(retry_issues) < len(issues):
                     bindings, unresolved, issues = retry_bindings, retry_unresolved, retry_issues
+        issues.extend(place_ports(geom, bindings))
         trials.append({"column_gap": round(geom["column_gap"], 1),
                        "row_gap": round(geom["row_gap"], 1), "issues": len(issues)})
         if best is None or len(issues) < len(best["issues"]):
@@ -992,41 +1058,6 @@ def render_apparatus(st, outdir, title=None):
     boxes = geom["boxes"]
     body_bounds = geom["bodies"]
     laid_out_ports = geom["ports"]
-
-    # Two facing port labels in a narrow inter-column channel would overprint
-    # ("出料口"+"入口" reading as "出料入口"), so the later one drops by one line.
-    # The pass repeats because a shifted label can hit a third label further down.
-    shifts = {}
-    for _ in range(5):
-        label_boxes = []
-        for part in parts:
-            for port in laid_out_ports[part["name"]]:
-                px, py, side = port["x"], port["y"], port["side"]
-                shift = shifts.get(id(port), 0)
-                width = text_units(port["name"]) * 8.0
-                if side in ("left", "right"):
-                    x0 = px - 9 - width if side == "left" else px + 9
-                    y0 = py - 12 + shift
-                    label_boxes.append({"x0": x0, "x1": x0 + width, "y0": y0, "y1": y0 + 18,
-                                        "part": part["name"], "port": port})
-                else:
-                    y0 = (py - 22 if side == "top" else py - 6) + shift
-                    label_boxes.append({"x0": px - width / 2, "x1": px + width / 2,
-                                        "y0": y0, "y1": y0 + 18, "part": part["name"], "port": port})
-        moved = False
-        for index, first in enumerate(label_boxes):
-            for second in label_boxes[index + 1:]:
-                if first["part"] == second["part"]:
-                    continue
-                if first["x0"] < second["x1"] and second["x0"] < first["x1"] and \
-                        first["y0"] < second["y1"] and second["y0"] < first["y1"]:
-                    key = id(second["port"])
-                    if shifts.get(key, 0) < 54:
-                        shifts[key] = shifts.get(key, 0) + 18
-                        second["port"]["label_shift"] = shifts[key]
-                        moved = True
-        if not moved:
-            break
 
     insets = list(st.get("insets") or [])
     main_bottom = max((box["y"] + box["height"] / 2 for box in boxes.values()), default=180)
@@ -1056,12 +1087,17 @@ def render_apparatus(st, outdir, title=None):
                              "height": panel_height, "clone_height": clone_height,
                              "detail_lines": lines, "overflow": overflow})
 
-    geometry_x = [box["x"] + sign * box["width"] / 2 for box in boxes.values() for sign in (-1, 1)]
-    geometry_x += [panel["x"] + sign * panel["width"] / 2 for panel in inset_panels for sign in (-1, 1)]
-    right_edge = max([box["x"] + box["width"] / 2 for box in boxes.values()] + [300])
-    geometry_x += [right_edge + 80]
-    min_x = int(min(geometry_x) - 40)
-    max_x = int(max(geometry_x) + 40)
+    limits = list(body_bounds.values()) + geom['headings'] + inset_panels
+    if title:
+        limits.append(text_box(title, 0, 24, 22, bold=True))
+    for group in laid_out_ports.values():
+        for port in group:
+            tx, ty, anchor = port['label_position']
+            limits.append(text_box(port['name'], tx, ty, 16, anchor))
+    geometry_x = [box['x'] + sign * box['width'] / 2 for box in limits for sign in (-1, 1)]
+    geometry_x.extend(point[0] for edge in bindings for segment in edge['segments'] for point in segment)
+    min_x = int(min(geometry_x) - 23)
+    max_x = int(max(geometry_x) + 23)
     # The legend is centred on x=0 and 660 wide; a narrow assembly must not clip it.
     min_x = int(min(min_x, -340))
     max_x = int(max(max_x, 340))
@@ -1142,25 +1178,9 @@ def render_apparatus(st, outdir, title=None):
             px, py, side = port["x"], port["y"], port["side"]
             svg.append('<g id="port-%s" class="interface-port">' % esc(port.get("id") or port["name"]))
             svg.append('<circle cx="%.1f" cy="%.1f" r="4" fill="white" stroke="#334e5c" stroke-width="1.2"/>' % (px, py))
-            if side in ("left", "right"):
-                if symbol_of(part) == "pump":
-                    tx = px - 9 if side == "left" else px + 9
-                    anchor = "end" if side == "left" else "start"
-                    ty = py - 8
-                else:
-                    # Interface names sit outside the vessel so that a left and a
-                    # right port on a narrow body cannot overprint each other.
-                    tx = px - 9 if side == "left" else px + 9
-                    anchor = "end" if side == "left" else "start"
-                    ty = py + 3
-                ty += shifts.get(id(port), 0)
-                svg.append('<text x="%.1f" y="%.1f" text-anchor="%s" font-size="16">%s</text>' %
-                           (tx, ty, anchor, esc(port["name"])))
-            else:
-                ty = py + 15 if side == "top" else py - 8
-                ty += shifts.get(id(port), 0)
-                svg.append('<text x="%.1f" y="%.1f" text-anchor="middle" font-size="16">%s</text>' %
-                           (px, ty, esc(port["name"])))
+            tx, ty, anchor = port['label_position']
+            svg.append('<text x="%.1f" y="%.1f" text-anchor="%s" font-size="16">%s</text>' %
+                       (tx, ty, anchor, esc(port['name'])))
             svg.append("</g>")
         svg.append("</g>")
     svg.append("</g>")

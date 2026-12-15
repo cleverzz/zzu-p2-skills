@@ -559,6 +559,8 @@ def main():
     checks.append({"check": "nonempty_result", "status": "pass" if layout.get("n_nodes") else "fail",
                    "nodes": layout.get("n_nodes", 0)})
     svg_path = os.path.join(a.outdir, "rig.svg")
+    from check_artwork import inspect_edges
+    checks.append(inspect_edges(svg_path, st, layout, load_source_texts(summary) if term_applicable else {}))
     bounds = svg_bounds(svg_path)
     if bounds:
         overflow = bounds["outside"]
