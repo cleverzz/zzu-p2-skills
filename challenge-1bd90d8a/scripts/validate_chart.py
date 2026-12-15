@@ -56,7 +56,7 @@ def same(actual, expected):
 def audit_reference(reference, df, element, mapping, location):
     problems = []
     if not isinstance(reference, dict):
-        return problems
+        return [location + ': invalid source reference']
     if "x" in reference or "y" in reference:
         for axis in ("x", "y"):
             if axis in reference:
@@ -71,9 +71,11 @@ def audit_reference(reference, df, element, mapping, location):
     rows = rows or []
     expected = reference.get("value")
     if not rows:
-        if expected is not None:
+        if not element.get('skipped_null'):
             problems.append(location + ": derived value has no source rows")
         return problems
+    if any(type(r) is not int or r < 0 or r >= len(df) for r in rows):
+        return [location + ': out-of-bounds row']
     try:
         actual = [df.iloc[int(row)][column] for row in rows]
     except (IndexError, KeyError, TypeError, ValueError) as exc:
@@ -85,7 +87,7 @@ def audit_reference(reference, df, element, mapping, location):
         calculated = float(np.mean(values)) if values else None
         if not same(calculated, expected):
             problems.append(location + ": mean mismatch source=%r mapped=%r" % (calculated, expected))
-    elif len(rows) == 1:
+    elif len(rows) == 1 and element.get('kind') != 'box_summary':
         if not same(actual[0], expected):
             problems.append(location + ": source=%r mapped=%r" % (actual[0], expected))
     elif element.get("kind") == "box_summary":
@@ -98,8 +100,7 @@ def audit_reference(reference, df, element, mapping, location):
         if element.get("n") != len(values):
             problems.append(location + ": sample size mismatch")
     else:
-        values = [numeric(v) for v in actual]
-        if expected is not None and not any(same(v, expected) for v in values):
+        if expected is not None and not all(same(v, expected) for v in actual):
             problems.append(location + ": multi-row value is not explicitly derived")
     return problems
 
@@ -118,11 +119,15 @@ def audit_error(element, df, mapping, key="error"):
         return [key + ": %s" % exc]
     values = [v for v in values if v is not None]
     expected = numeric(error.get("value"))
+    if any(type(row) is not int or row < 0 or row >= len(df) for row in rows):
+        return [key + ': out-of-bounds row']
     if column == element.get("source", {}).get("column") and mapping.get("error_type") in ("SD", "SEM") and len(values) > 1:
         calculated = float(np.std(values, ddof=1))
         if mapping["error_type"] == "SEM":
             calculated /= math.sqrt(len(values))
     else:
+        if any(not same(v, expected) for v in values):
+            return [key + ': inconsistent precomputed errors']
         calculated = values[0] if values else None
     if not same(calculated, expected):
         return ["%s: source=%r mapped=%r" % (key, calculated, expected)]
@@ -135,14 +140,14 @@ def audit_significance(element, df, location):
         return []
     column = significance.get("column")
     rows = significance.get("rows") or []
-    if not column or column not in df.columns or not rows:
-        return [location + ": significance source missing"]
+    if not column or column not in df.columns or not rows or any(type(row) is not int or row < 0 or row >= len(df) for row in rows):
+        return [location + ': significance source missing']
     try:
         actual = [str(df.iloc[int(row)][column]).strip() for row in rows]
     except (IndexError, KeyError, TypeError, ValueError) as exc:
         return [location + ": significance %s" % exc]
     expected = str(significance.get("value")).strip()
-    if not actual or actual[0] != expected:
+    if not actual or any(v != expected for v in actual):
         return [location + ": significance source=%r mapped=%r" %
                 (actual[0] if actual else None, expected)]
     return []
@@ -160,6 +165,11 @@ def main():
     profile = load(os.path.join(args.workdir, "data_profile.json"))
     styles = load(args.styles)
     preset = styles.get(spec.get("style_preset", "single_column_300dpi"), {})
+    if mapping.get('error'):
+        failure = {'check': 'render', 'status': 'fail', 'reason': mapping['error']}
+        with open(os.path.join(args.outdir, 'validation.json'), 'w', encoding='utf8') as handle:
+            json.dump({'case_id': mapping.get('case_id'), 'checks': [failure], 'n_fail': 1, 'n_warn': 0}, handle, ensure_ascii=False, indent=2)
+        return
     checks = []
     svg_path = os.path.join(args.outdir, "chart.svg")
     svg = ""
@@ -183,6 +193,8 @@ def main():
     else:
         checks.append({"check": "source_reload", "status": "fail", "reason": "no source data file"})
 
+    from chart_audit import audit
+    checks.extend(audit(mapping, spec, df, profile, args.materials, args.outdir))
     problems = []
     if df is not None:
         for index, element in enumerate(mapping.get("elements", [])):
@@ -191,8 +203,11 @@ def main():
                 problems.extend(audit_reference(element["source"], df, element, mapping, location))
             if element.get("x_source"):
                 problems.extend(audit_reference(element["x_source"], df, element, mapping, location + ".x"))
-            problems.extend(audit_error(element, df, mapping))
-            problems.extend(audit_error(element, df, mapping, "x_error"))
+            panels = mapping.get('panels', [])
+            idx = element.get('panel_index', 0)
+            panel = panels[idx] if isinstance(idx, int) and 0 <= idx < len(panels) else mapping
+            problems.extend(audit_error(element, df, panel))
+            problems.extend(audit_error(element, df, panel, 'x_error'))
             problems.extend(audit_significance(element, df, location))
     checks.append({"check": "source_value_audit", "status": "fail" if problems else ("pass" if df is not None else "fail"),
                    "elements_checked": len(mapping.get("elements", [])), "mismatches": problems[:50],
@@ -253,7 +268,8 @@ def main():
                 source_column = p.get("x")
             source_unit = unit_of(str(source_column)) if isinstance(source_column, str) else None
             label_unit = unit_of(str(label))
-            if source_unit and str(source_unit) not in str(label):
+            if source_unit and (label_unit != source_unit if label_unit else
+                                not re.search(r'(?<![\wµμ])' + re.escape(source_unit) + r'(?![\wµμ])', str(label))):
                 unit_fail = True
                 label_notes.append("%s unit %r absent from label %r" % (prefix, source_unit, label))
             elif source_unit or label_unit:
@@ -347,6 +363,13 @@ def main():
 
     font_reports = [r for r in mapping.get("report", []) if r.get("check") == "font"]
     font_warning = any(r.get("warning") for r in font_reports)
+    if pdf_valid:
+        with open(pdf_path, 'rb') as handle:
+            fonts = len(re.findall(rb'/FontFile(?:2|3)?\b',handle.read()))
+        checks.append({'check':'pdf_font_embedding','status':'pass' if fonts else 'warn','embedded_font_programs':fonts})
+    annotation_warnings = [r for r in mapping.get('report',[]) if r.get('warning') and r.get('check') in ('significance','stacked_error')]
+    if annotation_warnings:
+        checks.append({'check':'annotation_review','status':'warn','details':annotation_warnings})
     checks.append({"check": "font_fallback", "status": "warn" if font_warning else "pass",
                    "details": font_reports})
     numeric_conversion = [r for r in mapping.get("report", []) if r.get("check") == "numeric_conversion"]

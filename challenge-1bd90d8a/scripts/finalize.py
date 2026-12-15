@@ -30,7 +30,10 @@ def main():
                if os.path.exists(os.path.join(args.outdir, name))]
     fails = validation.get("n_fail", 0)
     warnings = [c for c in validation.get("checks", []) if c.get("status") in ("warn", "fail")]
-    if mapping.get("error"):
+    if not validation.get('checks') or 'n_fail' not in validation:
+        fails += 1
+        warnings.append({'check': 'validation_required', 'status': 'fail', 'reason': 'Missing validation report'})
+    if mapping.get('error') and not any(c.get('check') == 'render' for c in warnings):
         fails += 1
         warnings.append({"check": "render", "status": "fail", "reason": mapping["error"]})
     status = "partial" if fails else ("complete_with_warnings" if warnings else "complete")

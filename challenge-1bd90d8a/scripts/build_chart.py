@@ -41,8 +41,8 @@ def apply_style(preset):
         "font.size": preset.get("font_size_pt", 9),
         "axes.linewidth": preset.get("axes_linewidth", 0.8),
         "axes.spines.top": False, "axes.spines.right": False,
-        "xtick.labelsize": preset.get("font_size_pt", 9) - 1,
-        "ytick.labelsize": preset.get("font_size_pt", 9) - 1,
+        'xtick.labelsize': max(7, preset.get('font_size_pt', 9) - 1),
+        'ytick.labelsize': max(7, preset.get('font_size_pt', 9) - 1),
         "legend.frameon": False, "figure.dpi": 100,
         "savefig.dpi": preset.get("dpi", 300),
     })
@@ -114,6 +114,15 @@ def source_point(xcol, ycol, row, xv, yv):
             "y": {"column": ycol, "row": int(row), "value": plain(yv)}}
 
 
+def precomputed(errors, rows):
+    values = errors.loc[rows].dropna().unique()
+    if len(values) > 1:
+        raise ValueError('Conflicting precomputed errors at rows %s; review the source before pooling.' % list(rows))
+    if len(values) and values[0] < 0:
+        raise ValueError('Error magnitudes must be nonnegative')
+    return float(values[0]) if len(values) else np.nan
+
+
 def error_entry(spec, column, rows, value):
     return {"column": column, "rows": [int(r) for r in rows], "value": plain(value),
             "semantics": spec.get("error_type") or "precomputed error; confirm meaning"}
@@ -168,7 +177,7 @@ def stacked_bars(ax, df, spec, mapping, panel, report):
                 cy = bases[i] + height / 2.0
                 ax.text(rect.get_x() + rect.get_width() / 2, cy, "%.4g" % height,
                         ha="center", va="center",
-                        fontsize=max(6, plt.rcParams["font.size"] - 2))
+                        fontsize=max(7, plt.rcParams["font.size"] - 2))
         for i, h in enumerate(drawn):
             if h >= 0:
                 positive_bottoms[i] += h
@@ -227,7 +236,7 @@ def pie_render(ax, df, spec, mapping, panel, report):
         [item[1] for item in plotted],
         labels=wrap_labels(labels), colors=wedge_colors,
         autopct=autopct, startangle=90, counterclock=False,
-        textprops={"fontsize": max(6, plt.rcParams["font.size"] - 1)})
+        textprops={"fontsize": max(7, plt.rcParams["font.size"] - 1)})
     for label, color in zip(_pct, wedge_colors):
         red, green, blue = matplotlib.colors.to_rgb(color)
         luminance = 0.2126 * red + 0.7152 * green + 0.0722 * blue
@@ -282,8 +291,7 @@ def grouped_bars(ax, df, spec, mapping, panel, report):
             positions.append(x_index + (series_index - (n - 1) / 2.0) * width)
             err = None
             if numeric_error is not None and len(vals):
-                evalues = numeric_error.loc[selected].dropna()
-                err = float(evalues.iloc[0]) if len(evalues) else None
+                err = precomputed(numeric_error, rows)
             elif aggregation == "mean" and spec.get("error_type") in ("SD", "SEM") and len(vals) > 1:
                 err = float(vals.std(ddof=1))
                 if spec["error_type"] == "SEM":
@@ -340,14 +348,14 @@ def grouped_bars(ax, df, spec, mapping, panel, report):
                 if annotations:
                     ax.text(rect.get_x() + rect.get_width() / 2, label_y, "\n".join(annotations),
                             ha="center", va="bottom" if positive else "top",
-                            fontsize=max(6, plt.rcParams["font.size"] - 2))
+                            fontsize=max(7, plt.rcParams["font.size"] - 2))
                 if significance is not None:
                     finite = [abs(h) for h in heights if not pd.isna(h)]
                     step = (max(finite) if finite else 1.0) * (0.18 + 0.08 * max(0, len(annotations) - 1))
                     sig_y = label_y + step if positive else label_y - step
-                    ax.text(rect.get_x() + rect.get_width() / 2, sig_y, significance["value"],
+                    mapping['elements'][-1]['_sig'] = ax.text(rect.get_x() + rect.get_width() / 2, sig_y, significance['value'],
                             ha="center", va="bottom" if positive else "top",
-                            fontsize=max(6, plt.rcParams["font.size"] - 1))
+                            fontsize=max(7, plt.rcParams["font.size"] - 1))
     ax.set_xticks(range(len(xs)))
     labels = wrap_labels(xs)
     ax.set_xticklabels(labels, rotation=0 if max(len(x) for x in labels) < 12 else 30,
@@ -439,8 +447,7 @@ def long_line_render(ax, df, spec, mapping, panel, report):
                 yvalues.append(float(vals.mean()) if len(vals) else np.nan)
                 row_lists.append([int(r) for r in vals.index])
                 if numeric_error is not None:
-                    ev = numeric_error.loc[part.index].dropna()
-                    errors.append(float(ev.iloc[0]) if len(ev) else np.nan)
+                    errors.append(precomputed(numeric_error, vals.index))
                 elif spec.get("error_type") in ("SD", "SEM") and len(vals) > 1:
                     err = float(vals.std(ddof=1))
                     errors.append(err / math.sqrt(len(vals)) if spec["error_type"] == "SEM" else err)
@@ -600,7 +607,17 @@ def heatmap_render(ax, df, spec, mapping, panel, report):
         rowcol = spec.get("x")
         row_labels = df[rowcol].tolist() if rowcol else list(df.index)
         source_df = df
-    image = ax.imshow(array, aspect="auto", cmap="viridis")
+    from matplotlib.patches import Rectangle
+    image = matplotlib.cm.ScalarMappable(norm=matplotlib.colors.Normalize(), cmap='viridis')
+    image.set_array(np.ma.masked_invalid(array))
+    image.autoscale()
+    ax.set_xlim(-.5, len(num_cols)-.5)
+    ax.set_ylim(len(row_labels)-.5, -.5)
+    for i, j in np.ndindex(array.shape):
+        if np.isfinite(array[i,j]):
+            patch = Rectangle((j-.5, i-.5), 1, 1, facecolor=image.to_rgba(array[i,j]), edgecolor='none')
+            patch.set_gid('mark-%d' % (len(mapping['elements']) + i*len(num_cols) + j))
+            ax.add_patch(patch)
     if spec.get("annotate", True) and array.size <= 100:
         finite = array[np.isfinite(array)]
         midpoint = (float(finite.min()) + float(finite.max())) / 2 if finite.size else 0
@@ -609,12 +626,14 @@ def heatmap_render(ax, df, spec, mapping, panel, report):
                 if np.isfinite(array[i, j]):
                     ax.text(j, i, "%.4g" % array[i, j], ha="center", va="center",
                             color="white" if array[i, j] < midpoint else "black",
-                            fontsize=max(6, plt.rcParams["font.size"] - 1))
+                            fontsize=max(7, plt.rcParams["font.size"] - 1))
     ax.set_xticks(range(len(num_cols)))
     ax.set_xticklabels(wrap_labels(num_cols), rotation=30, ha="right")
     ax.set_yticks(range(len(row_labels)))
     ax.set_yticklabels(wrap_labels(row_labels))
     colorbar = ax.figure.colorbar(image, ax=ax)
+    if colorbar.solids is not None:
+        colorbar.solids.set_rasterized(False)
     colorbar.set_label(spec.get("colorbar_label") or spec.get("heat_value") or "Value")
     for i in range(array.shape[0]):
         for j in range(array.shape[1]):
@@ -631,12 +650,35 @@ def heatmap_render(ax, df, spec, mapping, panel, report):
                                         "_xy": (j, i), "_ax": ax})
 
 
+def strict_json(value):
+    if isinstance(value, dict):
+        return {k: strict_json(v) for k,v in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [strict_json(v) for v in value]
+    if isinstance(value, (float, np.floating)) and not math.isfinite(value):
+        return None
+    return plain(value)
+
+
 def finalize_geometry(mapping):
-    for element in mapping.get("elements", []):
+    for index, element in enumerate(mapping.get('elements', [])):
+        element['id'] = 'mark-%d' % index
+        annotation = element.pop('_sig', None)
+        if annotation is not None:
+            annotation.set_gid(element['id'] + '-sig')
         rect = element.pop("_rect", None)
         xy = element.pop("_xy", None)
         ax = element.pop("_ax", None)
         if rect is not None:
+            rect.set_gid(element['id'])
+            element['color'] = matplotlib.colors.to_hex(rect.get_facecolor())
+            if element['kind'] == 'bar':
+                element['baseline'] = float(rect.get_y())
+            if element['kind'] == 'wedge':
+                element['angle'] = abs(rect.theta2 - rect.theta1)
+            if element.get('skipped_null'):
+                rect.set_visible(False)
+                continue
             bbox = rect.get_window_extent()
             element["display_bbox"] = [float(bbox.x0), float(bbox.y0), float(bbox.x1), float(bbox.y1)]
         if xy is not None and ax is not None:
@@ -730,8 +772,12 @@ def render():
     fig, axes = plt.subplots(nrows, ncols, figsize=(width_in, height_in),
                              squeeze=False, constrained_layout=True)
     axes_flat = list(axes.flat)
+    mapping['panels'] = []
     for index, facet_value in enumerate(facet_values):
         ax = axes_flat[index]
+        start_index = len(mapping['elements'])
+        ax.set_gid('panel-%d' % index)
+        ax.patch.set_gid('frame-%d' % index)
         if panel_specs is not None:
             pspec = panel_specs[index]
             panel_df = df
@@ -783,6 +829,16 @@ def render():
             ax.set_title(panel_title, pad=58 if ax.get_legend() else 0)
             ax.text(-0.20, 1.14, chr(65 + index), transform=ax.transAxes,
                     fontweight="bold", va="top")
+        legend = ax.get_legend()
+        if legend is not None:
+            legend.set_gid('series-%d' % index)
+        mapping['panels'].append({'id': ax.get_gid(), 'frame_id': ax.patch.get_gid(),
+            'legend_id': legend.get_gid() if legend is not None else None,
+            'legend_labels': [t.get_text() for t in legend.get_texts()] if legend is not None else [],
+            'axis_labels': [ax.get_xlabel(), ax.get_ylabel()], 'ylim': list(ax.get_ylim()),
+            'series': pspec.get('series'), 'facet': facet, 'error_type': pspec.get('error_type')})
+        for element in mapping['elements'][start_index:]:
+            element['panel_index'] = index
     for ax in axes_flat[n:]:
         ax.set_visible(False)
     if spec.get("title"):
@@ -799,8 +855,23 @@ def render():
     error_text = "Error bars: " + "; ".join(error_labels) if error_labels else None
     if error_text:
         fig.text(0.99, 0.005, error_text,
-                 ha="right", va="bottom", fontsize=max(6, preset.get("font_size_pt", 9) - 2))
+                 ha="right", va="bottom", fontsize=max(7, preset.get("font_size_pt", 9) - 2))
 
+    fig.canvas.draw()
+    for index, ax in enumerate(axes_flat[:n]):
+        ps = panel_specs[index] if panel_specs else spec
+        ticks = ax.get_xticklabels()
+        if ps.get('chart_type') not in ('bar', 'box') or len(ticks) < 2:
+            continue
+        spacing = ax.get_window_extent().width / len(ticks)
+        if max(t.get_window_extent().width for t in ticks) > spacing * .94:
+            for tick in ticks:
+                tick.set_rotation(90)
+                tick.set_ha('center')
+                tick.set_va('top')
+            if width_in < 3:
+                fig.set_figheight(max(fig.get_figheight(), 3.3*nrows))
+    height_in = fig.get_figheight()
     fig.canvas.draw()
     finalize_geometry(mapping)
     formats = spec.get("formats") or ["svg", "png", "pdf"]
@@ -862,10 +933,15 @@ def render():
     spec_out["source_snapshot"] = snapshot
     with open(os.path.join(args.outdir, "chart_spec.json"), "w", encoding="utf-8") as f:
         json.dump(spec_out, f, ensure_ascii=False, indent=2)
-    mapping["exports"] = written
-    mapping["figure_size_inches"] = [width_in, height_in]
-    with open(os.path.join(args.outdir, "mapping.json"), "w", encoding="utf-8") as f:
-        json.dump(mapping, f, ensure_ascii=False, indent=2)
+    from chart_audit import digest, reverse_index
+    mapping['exports'] = written
+    mapping['figure_size_inches'] = [width_in, height_in]
+    mapping['source_index'] = reverse_index(mapping['elements'])
+    mapping['element_count'] = len(mapping['elements'])
+    mapping['file_hashes'] = {name: digest(os.path.join(args.outdir, name))
+                              for name in written + ['chart_caption.txt', 'chart_spec.json']}
+    with open(os.path.join(args.outdir, 'mapping.json'), 'w', encoding='utf-8') as f:
+        json.dump(strict_json(mapping), f, ensure_ascii=False, indent=2, allow_nan=False)
     print("wrote %s; elements=%d exports=%s" %
           (os.path.join(args.outdir, "chart.svg"), len(mapping["elements"]), ",".join(written)))
 

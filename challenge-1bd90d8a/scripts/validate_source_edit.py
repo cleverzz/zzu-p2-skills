@@ -45,6 +45,38 @@ def main():
                     for k in ("text_nodes", "paths", "lines", "rects"))
     checks.append({"check": "source_preservation", "status": "pass" if preserved else "fail",
                    "original_copy_present": original_exists, "details": preservation})
+    import edit_source
+    original = os.path.join(args.outdir, 'source_original.svg')
+    plan = load(os.path.join(args.outdir, 'source_edit_plan.json'))
+    from chart_audit import edit_evidence
+    checks.append(edit_evidence(summary, plan))
+    work_plan = load(os.path.join(args.workdir, 'source_edit_plan.json'))
+    source = next((m for m in summary.get('materials', []) if m['name'] == plan.get('source_file')), {})
+    source_ok = bool(source and source.get('sha256') == report.get('source_sha256'))
+    checks.append({'check': 'approved_plan_and_original', 'status': 'pass' if source_ok and plan == work_plan else 'fail'})
+    try:
+        with open(original, encoding='utf-8') as handle:
+            replay = handle.read()
+        for operation in plan['operations']:
+            kind = operation['op']
+            if kind not in ('set_attribute', 'set_text', 'replace_text', 'recolor_marker', 'reverse_line'):
+                raise ValueError(kind)
+            replay, _ = getattr(edit_source, kind)(replay, operation)
+        with open(svg_path, encoding='utf-8') as handle:
+            matches = replay == handle.read()
+        matches = matches and len(plan['operations']) == len(operations) and \
+            edit_source.sha256(original) == report.get('source_sha256') and \
+            edit_source.sha256(svg_path) == report.get('edited_sha256')
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError):
+        matches = False
+    from svg_geometry import audit_geometry
+    try:
+        issues = audit_geometry(original, svg_path, plan)
+    except (OSError, ET.ParseError, ValueError, KeyError, ArithmeticError, TypeError) as exc:
+        issues = [str(exc)]
+    checks.append({'check': 'target_geometry', 'status': 'fail' if issues else 'pass', 'errors': issues})
+    checks.append({'check': 'edit_plan_replay', 'status': 'pass' if matches else 'fail',
+                   'note': 'Original plus planned changes must reproduce the delivered SVG exactly.'})
     if os.path.exists(svg_path):
         text = open(svg_path, encoding="utf-8").read()
         editable = len(re.findall(r"<text\b", text)) > 0
@@ -68,9 +100,10 @@ def main():
                        "preset_width_match": width_match})
     checks.append({"check": "journal_parameters", "status": "warn" if export.get("warnings") else "pass",
                    "warnings": export.get("warnings", [])})
-    checks.append({"check": "numeric_geometry", "status": "pass",
-                   "note": "Source edit forbids geometry attributes; numeric paths/shapes are retained. Data edits require the normal chart pipeline."})
     out = {"case_id": summary.get("case_id", "unknown"), "checks": checks,
+           "summary": {"pass": sum(1 for c in checks if c["status"] == "pass"),
+                       "warn": sum(1 for c in checks if c["status"] == "warn"),
+                       "fail": sum(1 for c in checks if c["status"] == "fail")},
            "n_fail": sum(c["status"] == "fail" for c in checks),
            "n_warn": sum(c["status"] == "warn" for c in checks)}
     path = os.path.join(args.outdir, "validation.json")

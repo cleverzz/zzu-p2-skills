@@ -76,7 +76,11 @@ python3 "$SKILL_DIR/scripts/validate_source_edit.py" /app/work /app/output --bas
 python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 ```
 
-额外输出原图 `source_original.svg`、计划和逐项修改报告；校验元素 id、文字/形状数量、来源证据和导出件。此分支的 `mapping` 字段指向实际修改溯源报告；若需数值级映射，必须回到数据出图流水线。
+额外输出原图 `source_original.svg`、计划和逐项修改报告；回读替换文案的来源区间、重放编辑计划，并逐项比较原图与成图几何。`reverse_line` 可处理单条开放的 M/L/H/V/Q/C 路径；有多条边时指定具体边 ID。此分支的 `mapping` 字段指向实际修改溯源报告；若需数值级映射，必须回到数据出图流水线。
+
+## 复核图元和数据版本
+
+在 `mapping.json` 的 `source_index[字段名][从0开始的数据行号]` 查图元编号，按 `elements` 的 `id` 回查行、系列和面板。柱、扇区及热图格的编号对应 SVG 组；共用曲线的点用行号和坐标定位。`file_versions` 核对源表、快照与导出版本，`bidirectional_mapping` 核对行和组别，`svg_geometry_and_labels` 检查柱高、颜色及图例。修改数据后从解析重跑；修改图面请更新工作单重绘。显著性冲突和未标明误差含义须回查来源。
 
 ## 交付物
 
@@ -92,7 +96,7 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 
 ## 依赖与异常处理
 
-需要 Python 3、pandas、numpy、matplotlib；XLSX 需 openpyxl；PNG/TIFF 的 RGB 与 LZW 处理需 Pillow。字体现有回退为 Noto Sans CJK SC → Microsoft YaHei → SimHei → PingFang SC → DejaVu Sans，实际使用字体写入报告。
+生成分支需要 Python 3、pandas、numpy、matplotlib；源图编辑后可用 CairoSVG、rsvg-convert、Inkscape 导出，亦支持 ImageMagick 的 PNG 和已安装 Chromium/Edge 的 PDF 后备，PDF 证据定位依赖 pdftotext；XLSX 需 openpyxl；PNG/TIFF 的 RGB 与 LZW 处理需 Pillow。字体现有回退为 Noto Sans CJK SC → Microsoft YaHei → SimHei → PingFang SC → DejaVu Sans，实际使用字体写入报告。
 
 - 缺列、无法读取、无可用数值列、重复柱但未指定聚合、重复热图单元格：停止错误渲染，保留 spec/profile，并明确需要人工决定的字段。`build_chart.py` 会写出带异常类型的 `mapping.json` 和失败 `validation.json`，而不是未捕获退出；随后运行 `finalize.py` 留下 `status=partial`，并避免使用上一次渲染的旧图。
 - 空值和非法数值：跳过对应图元并报告；绝不填零。
