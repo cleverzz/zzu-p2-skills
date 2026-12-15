@@ -156,7 +156,8 @@ def _layout_name(root):
 
 def scan_template(entries):
     """Return layout catalogue and master fallback geometry."""
-    master_ph = {}
+    size = ET.fromstring(entries['ppt/presentation.xml']).find('{%s}sldSz' % P)
+    master_ph = {'page': (int(size.get('cx')), int(size.get('cy')))} if size is not None else {}
     master_parts = sorted(n for n in entries if re.match(r"ppt/slideMasters/slideMaster\d+\.xml$", n))
     if master_parts:
         try:
@@ -246,7 +247,9 @@ def layout_box(layout, master_ph, ptype, idx="0"):
         box = master_ph.get(key)
         if box:
             return box
-    return DEFAULT_BOXES.get(ptype, DEFAULT_BOXES["body"])
+    width, height = master_ph.get('page', (12192000, 6858000))
+    fallback = DEFAULT_BOXES.get(ptype, DEFAULT_BOXES['body'])
+    return tuple(int(v * s) for v, s in zip(fallback, (width/12192000, height/6858000)*2))
 
 
 # --------------------------------------------------------------------------
@@ -339,7 +342,12 @@ def slide_xml(slide, layout, master_ph, image_rel=None, image_box=None, number=1
             ptype = None
         box = layout_box(layout, master_ph, ptype or "title")
         size = fit_single_line(title_text, box, TITLE_SIZES, bold=True)
-        fit["title"] = {"pt": size, "box_pt": [round(box_pt(box)[0], 1), round(box_pt(box)[1], 1)]}
+        lines = 1
+        if width_units(title_text) * size * 1.02 > box_pt(box)[0]:
+            size, lines, over = fit_paragraphs([title_text], box, TITLE_SIZES, bullet=False)
+            if over:
+                fit['overflow'].append('title')
+        fit['title'] = {'pt': size, 'lines': lines, 'box_pt': [round(box_pt(box)[0], 1), round(box_pt(box)[1], 1)]}
         shapes.append(_body([title_text], size, box, ph_type=ptype or "", align="ctr" if ptype == "ctrTitle" else None,
                             bullet=False, bold=True, shape_id=shape_id, name="Title %d" % shape_id))
         shape_id += 1
@@ -403,7 +411,9 @@ def slide_xml(slide, layout, master_ph, image_rel=None, image_box=None, number=1
     image_data = slide.get("image") or {}
     caption = str(image_data.get("caption") or "").strip()
     if caption and image_rel and image_box and image_data.get("position", "right") == "right":
-        capbox = (image_box[0], int(6.12 * EMU), image_box[2], int(0.38 * EMU))
+        page_w, page_h = master_ph.get('page', (12192000, 6858000))
+        region = _image_region('right', layout, master_ph)
+        capbox = (region[0], int(page_h*.814), region[2], int(page_h*.053))
         capsize, caplines, capover = fit_paragraphs([caption], capbox, [10, 9, 8, 7], bullet=False)
         fit["caption"] = {"pt": capsize, "lines": caplines}
         if capover:
@@ -415,8 +425,12 @@ def slide_xml(slide, layout, master_ph, image_rel=None, image_box=None, number=1
     if caption and not (image_rel and image_box and image_data.get("position", "right") == "right"):
         credit = caption + ((" | " + str(credit)) if credit else "")
     if credit:
-        cbox = (int(0.62 * EMU), int(6.52 * EMU), int(8.6 * EMU), int(0.36 * EMU))
-        shapes.append(_body([str(credit)], 10, cbox, ph_type="", bullet=False,
+        page_w, page_h = master_ph.get('page', (12192000, 6858000))
+        cbox = (int(page_w*.045), int(page_h*.87), int(page_w*.82), int(page_h*.054))
+        credit_size, credit_lines, credit_over = fit_paragraphs([str(credit)], cbox, [10, 9], bullet=False)
+        if credit_over:
+            fit['overflow'].append('credit')
+        shapes.append(_body([str(credit)], credit_size, cbox, ph_type="", bullet=False,
                             shape_id=shape_id, name="Credit %d" % shape_id))
         shape_id += 1
 
@@ -476,13 +490,16 @@ def image_box(path, region):
 
 
 def _image_region(position, layout, master_ph):
-    if position == "full":
-        return (int(0.7 * EMU), int(1.4 * EMU), int(11.9 * EMU), int(4.9 * EMU))
-    if position == "bottom":
-        return (int(1.6 * EMU), int(4.0 * EMU), int(10.1 * EMU), int(2.4 * EMU))
-    body = layout_box(layout, master_ph, "body", "1")
-    x, y, w, h = body
-    return (x + int(w * 0.52), y, int(w * 0.48), h)
+    width, height = master_ph.get('page', (12192000, 6858000))
+    keys = _body_keys(layout)
+    x, y, w, h = layout_box(layout, master_ph, *(keys[0] if keys else ('body','1')))
+    w = min(w, int(width*.96)-x)
+    h = min(h, int(height*.81)-y)
+    if position == 'full':
+        return x, y, w, h
+    if position == 'bottom':
+        return x, y + int(h*.56), w, int(h*.44)
+    return x + int(w*.52), y, int(w*.48), h
 
 
 # --------------------------------------------------------------------------
@@ -580,6 +597,7 @@ def build(template, spec, out, materials):
             box = image_box(source, region)
 
         slide_xml_str, fit_info = slide_xml(slide, layout, master_ph, image_rel, box, index)
+        slide_rels.append(("rId3", R + "/notesSlide", "../notesSlides/notesSlide%d.xml" % index))
         entries["ppt/slides/slide%d.xml" % index] = slide_xml_str.encode("utf-8")
         entries["ppt/slides/_rels/slide%d.xml.rels" % index] = relationships(slide_rels).encode("utf-8")
         entries["ppt/notesSlides/notesSlide%d.xml" % index] = notes_xml(slide.get("notes", "")).encode("utf-8")

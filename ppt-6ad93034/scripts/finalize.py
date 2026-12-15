@@ -52,9 +52,19 @@ def main():
     edit = load(os.path.join(args.outdir, "deck_edit_report.json"), {})
     diff = load(os.path.join(args.outdir, "deck_diff.json"), {})
     figures = load(os.path.join(args.workdir, "figures.json"), {})
+    plan = load(os.path.join(args.workdir, "presentation_plan.json"), {})
+    qa = load(os.path.join(args.workdir, "qa_prep.json"), {})
+
+    for name in ("presentation_plan.json", "qa_prep.json", "qa_prep.md"):
+        source = os.path.join(args.workdir, name)
+        if os.path.isfile(source):
+            with open(source, "rb") as src, open(os.path.join(args.outdir, name), "wb") as dst:
+                dst.write(src.read())
 
     warnings = [c for c in validation.get("checks", []) if c.get("status") in ("warn", "fail")]
-    status = "partial" if validation.get("n_fail", 0) else ("complete_with_warnings" if warnings else "complete")
+    if not validation.get('checks') or 'n_fail' not in validation:
+        warnings.append({'check': 'validation_required', 'status': 'fail'})
+    status = 'partial' if any(c['status']=='fail' for c in warnings) else ('complete_with_warnings' if warnings else 'complete')
 
     gold = page_gold(spec, build, validation)
     with open(os.path.join(args.outdir, "page_gold.json"), "w", encoding="utf-8") as f:
@@ -94,6 +104,9 @@ def main():
                     "speaker_notes": "speaker_notes.md", "deck_spec": "deck_spec.json",
                     "outline": result_outline,
                     "page_gold": "page_gold.json", "provenance": "provenance.json",
+                    "presentation_plan": "presentation_plan.json" if plan else None,
+                    "qa_prep": "qa_prep.json" if qa else None,
+                    "qa_notes": "qa_prep.md" if qa else None,
                     "validation": "validation.json", "render_report": "render_report.json",
                     "version_history": "version_history.json"}
     if edit:
@@ -106,6 +119,7 @@ def main():
                   "template": build, "source_edit": edit or None, "deck_diff": diff or None,
                   "figure_candidates": (figures or {}).get("figures", []) if isinstance(figures, dict) else [],
                   "render": render, "slide_map": "slide_map.json", "page_gold": "page_gold.json",
+                  "presentation_plan": plan or None, "qa_prep": qa or None,
                   "reproduction": "Review deck_spec.json and page_gold.json, then run build_deck.py and "
                                   "render_deck.py with the same template and materials."}
     with open(os.path.join(args.outdir, "provenance.json"), "w", encoding="utf-8") as f:
