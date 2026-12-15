@@ -29,6 +29,8 @@ def page_gold(spec, build, validation):
                          for e in (slide.get("evidence") or [])],
             "speaker_notes": bool((slide.get("notes") or "").strip()),
             "figure": (slide.get("image") or {}).get("label") or None,
+            "pictures": [{k: p.get(k) for k in ('label','basis','source_id','source_part','sha256','crop','transform')}
+                         for p in slide.get('pictures', [])],
             "layout": (detail.get(index) or {}).get("layout"),
             "font_pt": (detail.get(index) or {}).get("font_pt"),
         })
@@ -54,12 +56,21 @@ def main():
     figures = load(os.path.join(args.workdir, "figures.json"), {})
     adaptation = load(os.path.join(args.workdir, "template_adaptation.json"), {})
     if adaptation:
-        with open(os.path.join(args.outdir, "template_adaptation.json"), "w", encoding="utf-8") as handle:
-            json.dump(adaptation, handle, ensure_ascii=False, indent=2)
+        adaptation['requested_slide_count'] = spec.get('requested_slide_count')
+        adaptation['actual_slide_count'] = build.get('slides')
+        adaptation['count_mode'] = summary.get('count_mode')
+        adaptation['reviewed'] = bool(spec.get('reviewed'))
 
     warnings = [c for c in validation.get("checks", []) if c.get("status") in ("warn", "fail")]
-    status = "partial" if validation.get("n_fail", 0) else ("complete_with_warnings" if warnings else "complete")
+    if not validation.get('checks') or 'n_fail' not in validation:
+        warnings.append({'check':'validation_required','status':'fail'})
+    status = 'partial' if any(c.get('status') == 'fail' for c in warnings) else ('complete_with_warnings' if warnings else 'complete')
 
+    if adaptation:
+        adaptation['status'] = status
+        adaptation['checks_to_review'] = [c['check'] for c in warnings]
+        with open(os.path.join(args.outdir, 'template_adaptation.json'), 'w', encoding='utf-8') as handle:
+            json.dump(adaptation, handle, ensure_ascii=False, indent=2)
     gold = page_gold(spec, build, validation)
     with open(os.path.join(args.outdir, "page_gold.json"), "w", encoding="utf-8") as f:
         json.dump(gold, f, ensure_ascii=False, indent=2)

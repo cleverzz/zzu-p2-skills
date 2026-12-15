@@ -9,7 +9,7 @@ description: 将论文或既有 PPTX 真实迁移到指定学术模板，保留�
 
 读取 `/input/case.json`、`/input/task.md` 和全部材料，确认是“论文+模板生成”还是“既有 deck+目标模板适配”，识别目标模板与源稿，核对页数、受众、时长和指定图表。中间文件放 `/app/work`，最终放 `/app/output`。实际解析 PDF/PPTX，不根据文件名猜科学内容。
 
-模板适配的目标是让**每一页真实继承目标模板，同时保留源稿全部科学内容**。不能只换封面、配色或前三页；母版、布局、主题和页面尺寸必须与目标模板一致，源文字、备注和选中图片必须进入对应新页。多图、非表 graphicFrame、非 PNG/JPEG 图片等不能自动完整迁移时标记 `needs_review`，不得静默丢内容。
+模板适配的目标是让**每一页真实继承目标模板，同时保留源稿全部科学内容**。不能只换封面、配色或前三页；母版、布局、主题和页面尺寸必须与目标模板一致，源文字、备注、可编辑表格及全部图片必须进入对应新页。超出自动版式容量、非表 graphicFrame、非 PNG/JPEG 图片等不能自动完整迁移时标记 `needs_review`，不得静默丢内容。
 
 ## 900 秒交付优先级
 
@@ -26,8 +26,9 @@ python3 "$SKILL_DIR/scripts/adapt_deck.py" /app/work --materials /input --outdir
 
 `adapt_deck.py` 逐页读取标题、正文段落、表格文本、备注和图片关系，写出 `deck_spec.json`、`template_adaptation.json`、源 deck 的 `source_texts.jsonl` 及 `source_original.pptx`。默认保留源页数和原文，不按科研想象重写。打开并逐项复核：
 
-- 标题、全部 bullets、表格行、备注和图号是否完整；每页证据是否回指源 deck 的准确字符区间。多个图片、无法解析对象或占位符冲突必须人工处理，不能仅把 `needs_review` 删除。
-- 图片须为实际 PNG/JPEG，等比缩放到版心，禁止拉伸；`image.label` 只保留页面可见且唯一的图号。指定 Figure/Fig 必须与同页标题、要点或图注一致。
+- 标题、全部 bullets、表格行、备注和图号是否完整；每页证据是否回指源 deck 的准确字符区间。源页按照 presentation.xml 放映顺序迁移。`pictures` 保留逐图指纹，`tables` 保留可编辑表格；检查同页图表是否对应、表格字号和间距是否可读。超过四个图表对象、带外链的表格及无法解析的对象要人工处理，不能仅把 `needs_review` 删除。
+- 图片须为实际 PNG/JPEG。保留每个 `pictures[]` 的 `crop`、`transform`、源对象及图片指纹，按裁切后有效比例缩放。逐一检查 `pictures[].label`、源图、对应主张和图注；按出现顺序推定的配对必须对照源页确认或更正，无法确认设 `needs_review`。`image.label` 与首图同步。多图分别保留引用。
+- 优先遵守任务明确页数，区分精确页数与上限；源稿和要求冲突时记录原页数、要求和实际结果，标 partial 并告知需要重编排。科学封面标题取原文可回查片段，可加 Research question:，不可扩大研究范围。
 - 页面角色和布局只是候选。按标题页、内容页、图文页等选择真实布局；若目标布局缺正文占位符，应换用有正文的真实布局或明确报告，不能让文字静默消失。
 - 数字、单位和限制保留；正文最小 16 pt，长文本通过取舍或重排解决。任何溢出或低于下限都会使 `text_fit` 失败，不能靠极小字号硬塞。
 - 全部角色、图像和版面复核后才设 `reviewed=true` 并记录实际修改。
@@ -39,7 +40,7 @@ python3 "$SKILL_DIR/scripts/validate_deck.py" /app/work /app/output --materials 
 python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 ```
 
-生成器直接写 Open XML，保留目标 slideMaster/slideLayout/theme 和页面尺寸，并写入 slide↔notesSlide 双向关系；无 notesMaster 时用 `resources/notes_master.txt` 和独立 theme 补齐，禁止重复 PartName。校验器逐字节比较目标母版/布局/主题，检查源文字和图片是否实际出现在新页、slide 数量与备注数量、图号主张对齐、数值与来源、16 pt 下限和真实渲染。打开全部 PNG 检查字体、溢出、图片比例、页脚页码及跨页一致性，在 `render_report.json.visual_review` 记录后重跑 validate/finalize。
+生成器直接写 Open XML，保留目标 slideMaster/slideLayout/theme 和页面尺寸，并写入 slide↔notesSlide 双向关系；无 notesMaster 时用 `resources/notes_master.txt` 和独立 theme 补齐，禁止重复 PartName。校验器逐字节比较目标母版/布局/主题，检查源文字和图片是否实际出现在新页、slide 数量与备注数量、图号主张对齐、数值与来源、16 pt 下限和真实渲染。打开全部 PNG 检查字体、溢出、图片比例、页脚页码及跨页一致性，在 `render_report.json` 的 `visual_review` 字段记录实际逐页复核，例如单页稿 `{"status":"pass","pages":[{"page":1,"status":"pass","issues":[]}]}`。须按1至N连续列出全部页面，有问题的页及总状态写 failed，列出 issues；未检查保留脚本默认值。重新渲染后重新目检，再运行 validate/finalize。
 
 ## 论文+模板生成
 
@@ -53,4 +54,4 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 
 交付 `presentation.pptx/pdf`、`preview/`、源稿、更新后的 `deck_spec.json`、`slide_map.json`、`speaker_notes.md`、`template_adaptation.json`（整册适配时）、编辑计划/diff（局部编辑时）、`page_gold.json`、模板/渲染/校验报告、`provenance.json`、`version_history.json` 和完整 `result.json`。原 `output_contract` 字段填实际值。
 
-核心脚本仅需 Python 3 标准库，图像尺寸读取可用 Pillow；真实渲染用 LibreOffice 或 PowerPoint。字体缺失、低分辨率图、模板缺布局、内容无法在下限字号内放下或导出失败时如实标 `partial`，不能伪造完成状态。适配规则见 `resources/template_guide.md`。
+模板迁移及 PNG/JPEG 尺寸读取使用 Python 3.7+ 标准库；真实渲染用 LibreOffice 或 PowerPoint。字体缺失、低分辨率图、模板缺布局、内容无法在下限字号内放下或导出失败时如实标 `partial`，不能伪造完成状态。适配规则见 `resources/template_guide.md`。

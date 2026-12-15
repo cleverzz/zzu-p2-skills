@@ -70,7 +70,7 @@ def resolve_relationships(entries, part):
             continue
         result[rel.get("Id")] = {
             "type": rel.get("Type"),
-            "target": posixpath.normpath(posixpath.join(folder, target)),
+            "target": posixpath.normpath(posixpath.join(folder, target)).lstrip('/'),
         }
     return result
 
@@ -140,10 +140,10 @@ def main():
 
     with zipfile.ZipFile(source) as archive:
         entries = {name: archive.read(name) for name in archive.namelist()}
-    slide_parts = sorted(
-        [name for name in entries if re.match(r"ppt/slides/slide\d+\.xml$", name)],
-        key=lambda name: int(re.search(r"(\d+)", posixpath.basename(name)).group(1)),
-    )
+    manifest = ET.fromstring(entries['ppt/presentation.xml'])
+    order = resolve_relationships(entries, 'ppt/presentation.xml')
+    slide_parts = [order[node.get('{%s}id' % R)]['target'].lstrip('/')
+                   for node in manifest.find('{%s}sldIdLst' % P)]
     if not slide_parts:
         raise ValueError("starting deck has no slides")
     media_dir = os.path.join(args.workdir, "adapted_media")
@@ -176,13 +176,12 @@ def main():
                     bodies.extend(values)
         if not title and bodies:
             title, bodies = bodies[0], bodies[1:]
-        for table in root.iter("{%s}tbl" % A):
-            for row in table.findall("{%s}tr" % A):
-                cells = []
-                for cell in row.findall("{%s}tc" % A):
-                    cells.append(" ".join(paragraphs(cell)))
-                if any(cells):
-                    bodies.append(" | ".join(cells))
+        tables, table_text = [], []
+        for table in root.iter('{%s}tbl' % A):
+            tables.append(ET.tostring(table, encoding='unicode'))
+            table_text.extend(paragraphs(table))
+            if any(k.startswith('{%s}' % R) for node in table.iter() for k in node.attrib):
+                warnings.append('slide %d: linked objects inside a table need manual migration' % index)
         for frame in root.iter("{%s}graphicFrame" % P):
             if frame.find(".//{%s}tbl" % A) is None:
                 warnings.append("slide %d: non-table graphicFrame requires manual migration" % index)
@@ -205,34 +204,33 @@ def main():
             path = os.path.join(media_dir, name)
             with open(path, "wb") as handle:
                 handle.write(entries[target])
-            pictures.append({"path": os.path.abspath(path), "source_part": target,
-                             "sha256": hashlib.sha256(entries[target]).hexdigest()})
-        if len(pictures) > 1:
-            warnings.append("slide %d: %d raster pictures found; review placement of additional images" %
-                            (index, len(pictures)))
+            from picture_view import view
+            nv = pic.find('.//{%s}cNvPr' % P)
+            desc = ' '.join(nv.get(k, '') for k in ('name', 'title', 'descr')).strip() if nv is not None else ''
+            pictures.append(dict(view(pic), path=os.path.abspath(path), source_part=target,
+                                 description=desc, source_id=nv.get('id') if nv is not None else None,
+                                 sha256=hashlib.sha256(entries[target]).hexdigest()))
+        if len(pictures) + len(tables) > 4:
+            warnings.append('slide %d: more than four visuals require layout review' % index)
         image = None
         if pictures:
             chosen = pictures[0]
-            visible = " ".join([title] + bodies)
-            labels = []
-            for match in re.finditer(r"(?:figure|fig\.?|图)\s*0*\d{1,2}[a-zA-Z]?", visible, re.I):
-                label = re.sub(r"\s+", " ", match.group(0))
-                if label.lower() not in [item.lower() for item in labels]:
-                    labels.append(label)
+            from picture_view import bind
+            bind(pictures, ' '.join([title] + bodies + captions + credits))
             image = {"path": chosen["path"], "name": posixpath.basename(chosen["source_part"]),
                      "caption": "\n".join(captions), "position": "right"}
             if credits:
                 image["credit"] = "\n".join(credits)
-            if len(labels) == 1:
-                image["label"] = labels[0]
+            if chosen.get('label'):
+                image['label'] = chosen['label']
         for item in pictures:
-            image_inventory.append(dict(item, slide=index, selected=bool(image and item["path"] == image["path"])))
+            image_inventory.append(dict(item, slide=index, selected=True))
 
         notes = source_notes(entries, part, rels)
         if not notes:
             notes = "Present migrated slide %d, %s; retain its source conditions and answer only from the linked deck text." % (
                 index, title or "untitled")
-        chunk = "\n".join([title] + bodies + captions + credits).strip()
+        chunk = '\n'.join([title] + bodies + captions + credits + table_text).strip()
         start = len(full_text)
         full_text += chunk
         end = len(full_text)
@@ -254,7 +252,11 @@ def main():
         }
         if image:
             slide["image"] = image
-        if len(pictures) > 1 or any(("slide %d:" % index) in warning for warning in warnings):
+        slide['pictures'] = pictures
+        slide['tables'] = tables
+        if pictures and len(pictures) + len(tables) > 1:
+            image['position'] = 'bottom'
+        if any(('slide %d:' % index) in warning for warning in warnings):
             slide["needs_review"] = True
             slide["needs_review_reasons"] = [warning for warning in warnings if warning.startswith("slide %d:" % index)]
         slides.append(slide)
@@ -270,7 +272,8 @@ def main():
         "duration_minutes": summary.get("duration_minutes"),
         "target_figure": summary.get("target_figure"),
         "target_figures": summary.get("target_figures") or [],
-        "requested_slide_count": len(slides),
+        "requested_slide_count": summary.get('slide_count') if summary.get('count_mode') in ('exact','maximum') else len(slides),
+        "count_mode": summary.get('count_mode'), "source_slide_count": len(slides),
         "template": template_name,
         "source_text_cache": "source_texts.jsonl",
         "slides": slides,

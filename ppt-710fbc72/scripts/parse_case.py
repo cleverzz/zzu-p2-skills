@@ -150,7 +150,10 @@ def main():
     target_figure = target_figures[0] if target_figures else None
 
     deck_kind = any(k in blob.lower() for k in ("slide", "ppt", "presentation", "deck", "幻灯片", "演示"))
-    slide_count = parse_slide_count(case, blob) or (12 if deck_kind else None)
+    explicit_count = parse_slide_count(case, blob)
+    slide_count = explicit_count or (12 if deck_kind else None)
+    maximum = re.search(r'(?:不超过|最多|up to|at most|no more than)\s*(\d{1,2})\s*(?:slides?|页)', blob, re.I)
+    count_mode = 'maximum' if maximum and int(maximum.group(1)) == explicit_count else ('exact' if explicit_count else 'unspecified')
     duration = parse_duration(case, blob)
     audience = parse_audience(case, blob)
 
@@ -198,7 +201,7 @@ def main():
         "source_version": case.get("version") or case.get("source_version") or "unspecified",
         "target_figure": target_figure,
         "target_figures": target_figures,
-        "slide_count": slide_count,
+        "slide_count": slide_count, "count_mode": count_mode,
         "duration_minutes": duration,
         "audience": audience,
         "pptx_materials": [m["name"] for m in decks],

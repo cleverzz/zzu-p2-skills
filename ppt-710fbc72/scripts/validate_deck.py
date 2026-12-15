@@ -82,7 +82,12 @@ def main():
     diff = load(os.path.join(args.outdir, "deck_diff.json"))
     adaptation = load(os.path.join(args.workdir, "template_adaptation.json"))
     pptx = os.path.join(args.outdir, "presentation.pptx")
-    checks, slides = [], spec.get("slides", [])
+    from deck_integrity import audit_package
+    from migration import inspect_migration
+    slides = spec.get('slides', [])
+    checks = audit_package(pptx, args.materials, spec, edit, build, load(os.path.join(args.workdir, 'deck_edit_plan.json')), render)
+    if adaptation:
+        checks.append(inspect_migration(args.outdir, adaptation))
 
     valid_zip = os.path.isfile(pptx) and zipfile.is_zipfile(pptx)
     names, bad_xml, empty_bodies, duplicate_ids = [], [], [], []
@@ -152,9 +157,12 @@ def main():
                    "note": "invalid XML, duplicate ids/manifest overrides or unresolved relationships can make PowerPoint reject the package"})
     checks.append({"check": "scientific_review", "status": "pass" if spec.get("reviewed") else "fail"})
 
-    expected = spec.get("requested_slide_count")
-    count_ok = len(slides) == len(slide_parts) == len(note_parts) and (not expected or len(slides) == expected)
+    mode = summary.get('count_mode')
+    expected = summary.get('slide_count') if mode in ('exact','maximum') else spec.get('requested_slide_count')
+    meets_count = not expected or (len(slides) <= expected if mode == 'maximum' else len(slides) == expected)
+    count_ok = len(slides) == len(slide_parts) == len(note_parts) and meets_count
     checks.append({"check": "slide_and_notes_count", "status": "pass" if count_ok else "fail",
+                   'mode':mode, 'source_pages':adaptation.get('source_slides'),
                    "spec": len(slides), "pptx": len(slide_parts), "notes": len(note_parts), "requested": expected})
 
     notes_rel_errors = []
@@ -279,9 +287,9 @@ def main():
                         [str(slide.get("credit") or ""), str(image.get("caption") or ""), str(image.get("credit") or "")])
             for text in required:
                 normalized = re.sub(r"\s+", " ", text).strip()
-                if normalized and normalized not in actual:
+                if normalized and normalized not in actual and not any(normalized in v for v in actual):
                     preservation_errors.append("s%d:missing text %s" % (index, normalized[:80]))
-            expected_pictures = 1 if slide.get("image") else 0
+            expected_pictures = len(slide.get('pictures') or []) or int(bool(slide.get('image')))
             actual_pictures = len(list(root.iter("{%s}pic" % P)))
             if actual_pictures != expected_pictures:
                 preservation_errors.append("s%d:pictures=%d expected=%d" % (index, actual_pictures, expected_pictures))
@@ -316,7 +324,7 @@ def main():
             if not item.get("file") or not isinstance(item.get("span"), list):
                 evidence_errors.append("s%d:bad-evidence" % index)
         quotes = [item.get("quote", "") for item in evidence if item.get("quote")]
-        if slide.get("role") not in ("title", "outline"):
+        if slide.get('role') != 'outline':
             for item in evidence:
                 quote = str(item.get("quote") or "").strip()
                 if not quote:
@@ -344,15 +352,26 @@ def main():
                     source_checked += 1
         if evidence and not quotes and slide.get("role") != "outline":
             quote_missing.append("s%d" % index)
-        allowed = " ".join(quotes)
+        allowed = ' '.join(quotes)
+        cover = slide.get('role') == 'title'
+        title = str(slide.get('title') or '')
+        if cover and (not edit or quotes):
+            content = re.sub(r'^Research question:\s*', '', title, flags=re.I)
+            normalize = lambda s: re.sub(r'\s+', ' ', s).strip().casefold()
+            if not content or not any(normalize(content) in normalize(q) for q in quotes):
+                source_anchor_errors.append('s%d:title-not-supported-by-quote' % index)
         if allowed:
-            claim_texts = [str(slide.get("title") or "")] + bullets
+            metadata = [str(summary.get('audience') or '')]
+            if summary.get('duration_minutes'):
+                metadata.append('%g min' % summary['duration_minutes'])
+            subtitle = ' | '.join(v for v in metadata if v and v != 'unspecified')
+            claim_texts = [title] + [b for b in bullets if not (cover and b == subtitle)]
             for claim in claim_texts:
                 missing = sorted(numbers(claim) - numbers(allowed))
-                if missing and slide.get("role") != "title":
+                if missing:
                     numeric_errors.append("s%d:%s not in evidence" % (index, ",".join(missing)))
                 missing_measurements = sorted(measurements(claim) - measurements(allowed))
-                if missing_measurements and slide.get("role") != "title":
+                if missing_measurements:
                     measurement_errors.append("s%d:%s not in evidence" % (index, ",".join(missing_measurements)))
 
         evidence_roles = {item.get("role") for item in evidence if item.get("role")}
@@ -390,23 +409,32 @@ def main():
                     retained_images.append("s%d" % index)
                 else:
                     image_errors.append("s%d" % index)
-            label = str(image.get("label") or image.get("name") or "").lower()
-            if label and quotes and label.replace("fig.", "figure") not in " ".join(quotes).lower():
+            label = str(image.get('label') or ('' if adaptation else image.get('name')) or '').lower()
+            cited = {figure_key(v) for v in re.findall(r'(?:figure|fig\.?|图)\s*0*\d+[a-z]?', ' '.join(quotes), re.I)}
+            if label and quotes and figure_key(label) not in cited and label not in ' '.join(quotes).lower():
                 image_errors.append("s%d:label-not-in-evidence" % index)
             image_key = figure_key(image.get("label") or image.get("name"))
-            visible = " ".join([str(slide.get("title") or "")] + bullets + [str(image.get("caption") or "")])
+            visible = ' '.join([str(slide.get('title') or '')] + bullets + [str(image.get('caption') or ''), str(image.get('credit') or '')])
             visible_refs = re.findall(r"(?:figure|fig\.?|图)\s*0*\d{1,2}[A-Za-z]?", visible, re.I)
             visible_keys = {figure_key(item) for item in visible_refs}
             if re.search(r"(?:figure|fig\.?|图)", label, re.I) and image_key not in visible_keys:
                 figure_alignment_errors.append("s%d:%s has no matching on-slide claim/caption" % (index, image.get("label")))
             other_keys = sorted(visible_keys - {image_key})
-            if other_keys:
+            if other_keys and not (adaptation and len(slide.get('pictures') or []) > 1):
                 figure_alignment_errors.append("s%d:%s conflicts with on-slide references %s" %
                                                (index, image.get("label"), ",".join(other_keys)))
 
-    target_figures = spec.get("target_figures") or ([spec.get("target_figure")] if spec.get("target_figure") else [])
-    bound_figures = {figure_key((slide.get("image") or {}).get("label") or
-                                (slide.get("image") or {}).get("name")) for slide in slides if slide.get("image")}
+            if adaptation:
+                from picture_view import labels
+                references = {figure_key(v) for v in labels(visible + ' ' + str(image.get('credit') or ''))}
+                keys = [figure_key(p['label']) for p in slide.get('pictures', []) if p.get('label')]
+                if len(keys) != len(set(keys)) or set(keys) - (references & cited):
+                    figure_alignment_errors.append('s%d: duplicate or unsupported picture labels' % index)
+                if keys and label and figure_key(label) != keys[0]:
+                    figure_alignment_errors.append('s%d: first figure differs from picture binding' % index)
+    target_figures = summary.get('target_figures') or spec.get('target_figures') or ([spec.get('target_figure')] if spec.get('target_figure') else [])
+    bound_figures = {figure_key(item.get('label') or item.get('name')) for slide in slides
+                     for item in (slide.get('pictures') or [slide.get('image') or {}]) if item}
     for target in target_figures:
         target_key = figure_key(target)
         if target_key not in bound_figures:
@@ -469,8 +497,15 @@ def main():
     checks.append({"check": "real_rendering", "status": "pass" if render_ok else "fail",
                    "renderer": render.get("renderer"), "pngs": len(pngs), "errors": render.get("errors", [])})
     visual = render.get("visual_review")
-    checks.append({"check": "visual_review", "status": "pass" if visual not in (None, "not_performed_by_script") else "warn",
-                   "record": visual})
+    visual_status = 'warn' if visual in (None, 'not_performed_by_script') else 'fail'
+    if isinstance(visual, dict) and visual.get('status') == 'pass':
+        pages = visual.get('pages')
+        if (isinstance(pages, list) and len(pages) == len(slides) and pages
+                and all(isinstance(p, dict) and p.get('page') == i and p.get('status') == 'pass'
+                        and not p.get('issues') for i,p in enumerate(pages,1))
+                and not visual.get('issues') and not visual.get('failed_pages')):
+            visual_status = 'pass'
+    checks.append({'check':'visual_review', 'status':visual_status, 'record':visual})
 
     if edit:
         edit_ok = os.path.isfile(os.path.join(args.outdir, "source_original.pptx")) and \
