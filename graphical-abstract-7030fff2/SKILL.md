@@ -28,8 +28,8 @@ python3 "$SKILL_DIR/scripts/extract_abstract.py" /app/work --materials /input
 
 - 四个 `panels` 分别承担 problem/methods/results/conclusion。每面板最多选 4 条 `selected=true` 的短主张；删去背景常识、其他图机制和支撑性细节。缺任一要素会使结果 partial，不能编造补齐。
 - 将长句改成图上可读的短句，但保留原主张、条件、术语、全部数值和单位；来源 `source={file,span:[start,end]}` 不得因改写而删除。结果面板优先核心证据，结论不得强于原文。
-- 图间箭头只表示阅读顺序；只有原文明确因果时才在主张中写因果。每个面板除文字外还必须有可编辑视觉组：研究对象、实验流程、核心证据和结论范围。`increased/decreased N%` 以 `control=100` 的相对柱状图表达，处理值严格为100±N，不能画成绝对测量值或编造时间点；其他图标不代表数量。画布按真实视觉区和卡片高度自动增高，最小字号不因内容增多而压缩。
-- 标题写入 `title`。确认范围、四要素、来源和不确定性后设 `reviewed=true`，在 `change_records` 记录取舍与修改。
+- 图间箭头只表示阅读顺序；只有原文明确因果时才在主张中写因果。每个面板除文字外还必须有可编辑视觉组：研究对象、实验流程、核心证据和结论范围。结果优先展示 `primary=true` 的一条明确变化。有参照组且文字说明相对增减时，以参照=100画指数柱，下降取负值；未指明参照只展示带符号变化，否定、歧义和多重变化保留为文字。不得把百分比终值、百分点差或倍数当作相对百分比变化。画布按真实视觉区和卡片高度自动增高，最小字号不因内容增多而压缩。
+- 标题写入 `title`。确认范围、四要素、来源和不确定性后设 `reviewed=true`，在 `change_records` 记录取舍与修改。对于明确的同单位起止值（如 `from 12 mV to 18 mV`），按原顺序标出两端值。用 `canvas.width` 设定版宽，1215 以上四列，620–1214 两列，较窄时单列。核对 `visuals` 中的 `claim_ids`、引用区间、图例及实际柱高；修改后重新构建并导出。
 
 ```bash
 python3 "$SKILL_DIR/scripts/build_abstract.py" /app/work --out /app/output/graphical_abstract.svg

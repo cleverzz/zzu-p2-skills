@@ -78,6 +78,7 @@ def browser_pdf(svg_path, out_path, preset):
     font_css = "" if re.search(r"font-family\s*=", body) else \
         "svg{font-family:'Microsoft YaHei','Noto Sans CJK SC',Arial,Helvetica,sans-serif}"
     html = ("<!doctype html><html><head><meta charset='utf-8'>"
+            "<meta http-equiv=\"Content-Security-Policy\" content=\"default-src 'none'; style-src 'unsafe-inline'; img-src data:; font-src data:\">"
             "<style>@page{size:%.2fmm %.2fmm;margin:0}html,body{margin:0;padding:0}"
             "svg{display:block;width:%.2fmm;height:auto}%s</style></head><body>%s</body></html>" %
             (page_width, page_height, page_width, font_css, body))
@@ -85,7 +86,7 @@ def browser_pdf(svg_path, out_path, preset):
     with open(html_path, "w", encoding="utf-8") as handle:
         handle.write(html)
     try:
-        subprocess.run([browser, "--headless=new", "--disable-gpu", "--no-sandbox",
+        subprocess.run([browser, "--headless=new", "--disable-gpu", "--disable-javascript",
                         "--print-to-pdf=" + os.path.abspath(out_path), "--no-pdf-header-footer",
                         "file:///" + os.path.abspath(html_path).replace("\\", "/")],
                        stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)

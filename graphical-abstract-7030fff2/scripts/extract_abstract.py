@@ -9,14 +9,14 @@ from extract_entities import read_material, target_ranges
 ROLES = [
     ("conclusion", re.compile(r"\b(?:conclusion|conclude|demonstrate|suggest|overall|therefore)\b|结论|综上|表明|证明|提示", re.I)),
     ("results", re.compile(r"\b(?:result|found|showed|increased|decreased|improved|reduced|significant|fold|%)\b|结果|显示|发现|提高|降低|增加|减少|显著|倍", re.I)),
-    ("methods", re.compile(r"\b(?:method|approach|used|using|performed|measured|synthesi[sz]ed|treated|assay|analysis)\b|方法|采用|使用|测量|合成|处理|实验|分析", re.I)),
+    ("methods", re.compile(r"\b(?:methods?|approach|used|using|performed|measured|synthesi[sz]ed|treated|assay|analysis|recorded|monitored|compared)\b|方法|采用|使用|测量|记录|监测|合成|处理|实验|分析", re.I)),
     ("problem", re.compile(r"\b(?:aim|objective|question|challenge|problem|hypothes\w*|investigat\w*|purpose)\b|目的|目标|问题|挑战|假设|研究", re.I)),
 ]
 TITLES = {"problem": "Research question", "methods": "Method", "results": "Core evidence", "conclusion": "Conclusion"}
 
 
 def sentences(text):
-    return [m for m in re.finditer(r".*?(?:[.!?。！？](?:\s|$)|\n+|$)", text, re.S) if m.group(0).strip()]
+    return re.finditer(r'\S.*?(?:[。！？]|[.!?](?=\s|$)|(?=\r?\n[ \t]*\r?\n|\f|\Z)|(?=\r?\n[ \t]*(?:Fig(?:ure)?\.?|图)\s*\d+))', text, re.S | re.I)
 
 
 def main():
@@ -49,12 +49,15 @@ def main():
     for role in ("problem", "methods", "results", "conclusion"):
         panels.append({"id": role, "role": role, "title": TITLES[role], "claims": []})
     seen = set()
-    for doc in documents:
-        for match in sentences(doc["text"]):
-            text = re.sub(r"\s+", " ", match.group(0)).strip()
-            if len(text) < 12:
+    primary = [d for d in documents if d['name'] not in ('case.json', 'task.md')]
+    for doc in primary or documents:
+        for match in sentences(doc['text']):
+            text = re.sub(r'\s+', ' ', match.group(0)).strip()
+            if len(text) < 5:
                 continue
-            in_scope = doc["ranges"] is None or any(start <= match.start() < end for start, end in doc["ranges"])
+            in_scope = doc['ranges'] is None or any(start <= match.start() and match.end() <= end for start, end in doc['ranges'])
+            if not in_scope:
+                continue
             for role, pattern in ROLES:
                 if not pattern.search(text):
                     continue

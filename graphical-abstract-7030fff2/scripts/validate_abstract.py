@@ -6,7 +6,8 @@ import json
 import os
 import re
 
-from extract_entities import read_material
+from extract_entities import read_material, target_ranges
+from abstract_audit import artwork, audit_claim
 
 
 def load(path):
@@ -73,12 +74,15 @@ def claim_anchor_check(spec, summary):
             if not excerpt or not claim_text:
                 errors.append({"claim": claim.get("id"), "error": "empty-claim-or-span"})
                 continue
-            numbers = re.findall(r"\d+(?:\.\d+)?", claim_text)
-            missing_numbers = [number for number in numbers if number not in excerpt]
-            if missing_numbers:
-                errors.append({"claim": claim.get("id"), "error": "numbers-not-in-span",
-                               "numbers": missing_numbers})
+            issue = audit_claim(claim, document['text'][start:end])
+            if issue:
+                errors.append({'claim': claim.get('id'), 'error': issue})
                 continue
+            if summary.get('target_figure') and name not in ('task.md', 'case.json'):
+                ranges = target_ranges(document['text'], summary['target_figure'])
+                if ranges and not any(lo <= start < end <= hi for lo, hi in ranges):
+                    errors.append({'claim': claim.get('id'), 'error': 'outside-original-target'})
+                    continue
             if claim_text in excerpt:
                 exact += 1
                 continue
@@ -103,36 +107,6 @@ def claim_anchor_check(spec, summary):
             "note": "claim numbers must occur in the actual cited span; condensed claims need content support and stable source hashes"}
 
 
-def visual_encoding_check(spec, layout):
-    visuals = layout.get("visuals") or {}
-    errors = []
-    for role in ("problem", "methods", "results", "conclusion"):
-        if role not in visuals:
-            errors.append({"role": role, "error": "missing editable visual group"})
-    result = visuals.get("results") or {}
-    claims = [claim for panel in spec.get("panels", []) for claim in panel.get("claims", []) if claim.get("selected")]
-    percent_claims = [claim for claim in claims if re.search(r"(?:increased|decreased|improved|reduced|提高|增加|降低|减少)", claim.get("text", ""), re.I)
-                      and re.search(r"\d+(?:\.\d+)?\s*%", claim.get("text", ""))]
-    if percent_claims and result.get("type") != "relative_bars":
-        errors.append({"role": "results", "error": "numeric result is only text, not a visual encoding"})
-    if result.get("type") == "relative_bars":
-        claim = next((item for item in claims if item.get("id") == result.get("claim_id")), None)
-        if claim is None:
-            errors.append({"role": "results", "error": "bar source claim missing"})
-        else:
-            match = re.search(r"\b(?:increased|decreased|improved|reduced)\s*(?:by\s*)?(\d+(?:\.\d+)?)\s*%",
-                              claim.get("text", ""), re.I)
-            if match:
-                expected = float(match.group(1))
-                if result.get("change_percent") != expected or result.get("treatment") != 100 + expected:
-                    errors.append({"role": "results", "error": "bar values do not match source change",
-                                   "expected": expected, "actual": result.get("change_percent")})
-        if result.get("control") != 100:
-            errors.append({"role": "results", "error": "relative control must be normalized to 100"})
-    return {"check": "visual_encoding", "status": "fail" if errors else "pass", "errors": errors,
-            "results": result, "note": "editable visual groups are required; relative bars must use control=100 and match the sourced percentage"}
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("workdir")
@@ -153,7 +127,7 @@ def main():
     checks.append({"check": "scientific_review", "status": "pass" if spec.get("reviewed") else "fail"})
     checks.append({"check": "four_part_story", "status": "pass" if not layout.get("empty_roles") else "fail",
                    "empty_roles": layout.get("empty_roles", [])})
-    checks.append(visual_encoding_check(spec, layout))
+    checks.append(artwork(spec, layout, svg))
     checks.append(claim_anchor_check(spec, summary))
     unsourced = [c.get("id") for c in claims if not (c.get("source") or {}).get("file") or
                  not isinstance((c.get("source") or {}).get("span"), list)]
@@ -164,8 +138,9 @@ def main():
     for claim in claims:
         source = claim.get("source") or {}
         if source.get("file") in scope:
-            start = source.get("span", [None, None])[0]
-            if not any(lo <= start < hi for lo, hi in scope[source["file"]]):
+            span = source.get('span')
+            if not (isinstance(span, list) and len(span)==2 and all(type(v) is int for v in span)
+                    and any(lo <= span[0] < span[1] <= hi for lo, hi in scope[source['file']])):
                 outside.append(claim.get("id"))
     missing_scope = bool(spec.get("target_figure")) and not scope and any(
         (c.get("source") or {}).get("file") not in ("case.json", "task.md") for c in claims)

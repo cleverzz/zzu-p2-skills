@@ -35,7 +35,7 @@ TRAILING = re.compile(r"[\s,，;；:：。\.]+$")
 
 def extract_pdf(path):
     try:
-        proc = subprocess.run(["pdftotext", "-layout", path, "-"], check=True,
+        proc = subprocess.run(["pdftotext", "-enc", "UTF-8", "-layout", path, "-"], check=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
         return proc.stdout.decode("utf-8", errors="replace"), None
     except Exception as cli_error:
@@ -73,23 +73,7 @@ def norm(value):
     return re.sub(r"\s+", " ", (value or "").strip()).casefold()
 
 
-def target_ranges(text, target_figure):
-    """Return original-text spans for captions and paragraphs referencing the target."""
-    if not target_figure:
-        return None
-    number = re.search(r"(\d+)([A-Za-z]?)", str(target_figure), re.I)
-    if not number:
-        return None
-    normalized = str(int(number.group(1))) + number.group(2)
-    pattern = re.compile(r"(?:figure|fig\.?|图)\s*0*" + re.escape(normalized) + r"\b", re.I)
-    paragraphs = list(re.finditer(r".*?(?:\n\s*\n|\Z)", text, re.S))
-    selected = set()
-    for index, paragraph in enumerate(paragraphs):
-        if pattern.search(paragraph.group(0)):
-            selected.add(index)
-    ranges = [[paragraphs[i].start(), paragraphs[i].end()] for i in sorted(selected)
-              if 0 <= i < len(paragraphs) and paragraphs[i].group(0).strip()]
-    return ranges
+from evidence_rules import target_ranges
 
 
 def main():

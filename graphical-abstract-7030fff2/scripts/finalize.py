@@ -33,7 +33,9 @@ def main():
     if os.path.exists(os.path.join(args.outdir, "graphical_abstract.svg")):
         exports.insert(0, "graphical_abstract.svg")
     warnings = [c for c in validation.get("checks", []) if c.get("status") in ("warn", "fail")]
-    status = "partial" if validation.get("n_fail", 0) else ("complete_with_warnings" if warnings else "complete")
+    if not validation.get('checks') or 'n_fail' not in validation:
+        warnings.append({'check':'validation_required', 'status':'fail'})
+    status = 'partial' if any(item['status']=='fail' for item in warnings) else ('complete_with_warnings' if warnings else 'complete')
     provenance = {"case_id": summary.get("case_id", "unknown"),
                   "source_version": summary.get("source_version", "unspecified"),
                   "generated_at": datetime.datetime.utcnow().isoformat() + "Z",
