@@ -29,6 +29,11 @@
     "formats": ["tiff", "pdf", "png"], "color_space": "RGB", "embed_fonts": true,
     "note": "Science 单栏 58mm"
   },
+  "poster_300mm_300dpi": {
+    "width_mm": 300, "dpi": 300, "min_font_pt": 7, "min_line_width_pt": 0.5,
+    "formats": ["tiff", "pdf", "png"], "color_space": "RGB", "embed_fonts": true,
+    "note": "整页宽图/海报；auto仅在较窄预设无法保持字号和线宽时选择"
+  },
   "slides_16x9": {
     "width_mm": 254, "dpi": 150, "min_font_pt": 12, "min_line_width_pt": 0.75,
     "formats": ["png", "pdf"], "color_space": "RGB", "embed_fonts": true,

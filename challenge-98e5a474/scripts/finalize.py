@@ -35,7 +35,9 @@ def main():
     if os.path.exists(os.path.join(args.outdir, "diagram.svg")) and "diagram.svg" not in exports:
         exports.insert(0, "diagram.svg")
     warnings = [c for c in validation.get("checks", []) if c.get("status") in ("warn", "fail")]
-    fails = validation.get("n_fail", 0)
+    if not validation.get('checks') or 'n_fail' not in validation:
+        warnings.append({'check': 'validation_required', 'status': 'fail', 'note': 'Missing validation report'})
+    fails = validation.get('n_fail', 0) or any(c.get('status') == 'fail' for c in warnings)
     status = "partial" if fails else ("complete_with_warnings" if warnings else "complete")
 
     source_files = []

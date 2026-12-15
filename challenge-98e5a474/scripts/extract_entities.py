@@ -11,7 +11,7 @@ import re
 import subprocess
 
 UNIT = re.compile(r"(\d+(?:\.\d+)?\s?(?:mg|ug|µg|ng|mM|uM|µM|nM|mL|µL|uL|h|hr|min|°C|kDa|bp))", re.I)
-STEP = re.compile(r"(步骤\s?[0-9一二三四五六七八九十]+|step\s?\d+)", re.I)
+STEP = re.compile(r'^[ \t]*(?:[-*][ \t]*)?((?:步骤[ \t]*[0-9一二三四五六七八九十]+|step[ \t]*\d+)(?:[ \t]*[：:.、)\-][ \t]*[^\r\n]+|[ \t]+[^\r\n]+)?)', re.I | re.M)
 GENE_CONTEXT = re.compile(r"\b([A-Z][A-Za-z0-9]{1,11}(?:-[A-Za-z0-9]+)?)\b(?=\s+(?:gene|protein|蛋白|基因))")
 ALLCAPS = re.compile(r"\b([A-Z][A-Z0-9]{1,11})\b")
 V_INH = r"(?:抑制|阻断|敲低|敲除|下调|降低|inhibit(?:ed|s|ion)?|repress(?:ed|s)?|block(?:ed|s)?|knockdown|knockout|downregulat\w*|decreas\w*)"
@@ -49,7 +49,7 @@ NEGATION = re.compile(r"\b(?:not|never|neither)\b|不|未|无", re.I)
 
 def extract_pdf(path):
     try:
-        proc = subprocess.run(["pdftotext", "-layout", path, "-"], check=True,
+        proc = subprocess.run(["pdftotext", "-enc", "UTF-8", "-layout", path, "-"], check=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
         return proc.stdout.decode("utf-8", errors="replace"), None
     except Exception as cli_error:
@@ -89,23 +89,7 @@ def norm(value):
     return re.sub(r"\s+", " ", (value or "").strip()).casefold()
 
 
-def target_ranges(text, target_figure):
-    """Return original-text spans for captions and paragraphs referencing the target."""
-    if not target_figure:
-        return None
-    number = re.search(r"(\d+)([A-Za-z]?)", str(target_figure), re.I)
-    if not number:
-        return None
-    normalized = str(int(number.group(1))) + number.group(2)
-    pattern = re.compile(r"(?:figure|fig\.?|图)\s*0*" + re.escape(normalized) + r"\b", re.I)
-    paragraphs = list(re.finditer(r".*?(?:\n\s*\n|\Z)", text, re.S))
-    selected = set()
-    for index, paragraph in enumerate(paragraphs):
-        if pattern.search(paragraph.group(0)):
-            selected.add(index)
-    ranges = [[paragraphs[i].start(), paragraphs[i].end()] for i in sorted(selected)
-              if 0 <= i < len(paragraphs) and paragraphs[i].group(0).strip()]
-    return ranges
+from evidence_rules import target_ranges, CROSS, cross_claim, PRONOUN
 
 
 def main():
@@ -141,7 +125,7 @@ def main():
     data_values = []
 
     def add_entity(text, kind, source, confidence, selected=False):
-        text = clean_endpoint(text)
+        text = text.strip() if kind == 'step' else clean_endpoint(text)
         key = norm(text)
         if not key or len(text) < 2:
             return
@@ -159,12 +143,29 @@ def main():
         candidates[key] = item
         return item
 
+    documents.sort(key=lambda d: d['name'] in ('case.json', 'task.md'))
     for doc in documents:
         text = doc["text"]
         ranges = doc.get("ranges")
 
         def in_scope(match):
-            return ranges is None or any(start <= match.start() < end for start, end in ranges)
+            return ranges is None or any(start <= match.start() and match.end() <= end for start, end in ranges)
+
+        if ranges is not None:
+            masked = ['\n'] * len(text)
+            for a, b in ranges:
+                masked[a:b] = text[a:b]
+            text = ''.join(masked)
+        for match in CROSS.finditer(text):
+            if not in_scope(match):
+                continue
+            start, end, kind = cross_claim(match)
+            src = {'file': doc['name'], 'span': list(match.span())}
+            relations.append({'from': start, 'to': end, 'type': kind, 'evidence': match[0],
+                              'source': src, 'direction': 'forward', 'selected': False,
+                              'evidence_strength': 'inferred', 'needs_coreference_review': True})
+            add_entity(start, 'agent', src, 0.45)
+            add_entity(end, 'agent', src, 0.45)
 
         for match in UNIT.finditer(text):
             add_entity(match.group(1), "unit_value", {"file": doc["name"], "span": [match.start(), match.end()]}, 0.65)
@@ -193,11 +194,21 @@ def main():
                 for match in re.finditer(pattern, text, re.I):
                     if in_fold_change(match) or NEGATION.search(match.group(0)):
                         continue  # numeric changes and negated statements are not positive relations
+                    if not in_scope(match) or PRONOUN.fullmatch(match.group(1).strip()):
+                        continue
                     left, right = clean_endpoint(match.group(1)), clean_endpoint(match.group(2))
+                    if rtype == 'containment' and not passive and re.search(r'consists?\s+of', match[0], re.I):
+                        tail = text[match.start(2):match.end(2)+80]
+                        noun = re.match(r'(?:several\s+|multiple\s+)?([A-Za-z][\w-]*(?:\s+(?!(?:running|in|and|with|that|which|of)\b)[A-Za-z][\w-]*){0,5})', tail, re.I)
+                        if noun and noun.end() <= len(match[2]):
+                            right = ' '.join(noun[1].split())
+                    if not left or not right:
+                        continue
                     if not passive and (re.search(r"\b(?:is|are|was|were)$", left, re.I) or
                                         re.match(r"by\b", right, re.I)):
                         continue
-                    source, target = (right, left) if passive else (left, right)
+                    reverse = passive or (rtype == 'containment' and re.search(r'属于|is\s+part\s+of|belongs?\s+to', match.group(0), re.I))
+                    source, target = (right, left) if reverse else (left, right)
                     if len(source) < 2 or len(target) < 2 or norm(source) == norm(target):
                         continue
                     key = (norm(source), norm(target), rtype, match.group(0))
@@ -219,7 +230,8 @@ def main():
         for match in STEP.finditer(text):
             if in_scope(match):
                 steps.append((match.group(1), {"file": doc["name"], "span": [match.start(), match.end()]}))
-        for (left, src), (right, _) in zip(steps, steps[1:]):
+        for (left, first), (right, last) in zip(steps, steps[1:]):
+            src = dict(first, span=[first['span'][0], last['span'][1]])
             key = (norm(left), norm(right), "sequence", "appearance order")
             if key not in relation_seen:
                 relation_seen.add(key)
@@ -244,7 +256,20 @@ def main():
             if item["kind"] in ("gene_protein", "step"):
                 item["selected"] = True
     entities = list(candidates.values())
+    review_targets = []
+    if summary.get('target_figure') and not any(r.get('selected') for r in relations):
+        for doc in documents:
+            for start, end in doc.get('ranges') or []:
+                excerpt = doc['text'][start:end]
+                hit = re.search(r'(?:figure|fig\.?|图)\s*0*\d+[a-z]?\s*[:：.]', excerpt, re.I)
+                offset = start + (hit.start() if hit else 0)
+                review_targets.append({'file': doc['name'], 'span': [offset, end],
+                                       'page_hint': doc['text'][:offset].count('\f') + 1,
+                                       'excerpt': doc['text'][offset:end][:600]})
+        if review_targets:
+            warnings.append('Target located; inspect the original pages in review_targets for visual or implicit relationships.')
     out = {
+        'review_targets': review_targets,
         "case_id": summary["case_id"],
         "target_figure": summary.get("target_figure"),
         "title": "",

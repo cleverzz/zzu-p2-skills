@@ -27,7 +27,10 @@ def main():
     if os.path.exists(svg_path):
         with open(svg_path, encoding="utf-8") as f:
             svg = f.read()
-    checks = []
+    from verify_evidence import verify_sources
+    from verify_svg import verify_artwork
+    summary = load(os.path.join(args.workdir, 'case_summary.json'))
+    checks = [verify_sources(summary, er=er), verify_artwork(er, layout, svg)]
 
     text_count = len(re.findall(r"<text\b", svg))
     groups = len(re.findall(r'<g id="(?:nodes|edges|legend|node-|relation-)', svg))
@@ -70,8 +73,9 @@ def main():
     for relation in selected_relations:
         source = relation.get("source") or {}
         if source.get("file") in scope:
-            start = source.get("span", [None, None])[0]
-            if not any(lo <= start < hi for lo, hi in scope[source["file"]]):
+            span = source.get('span')
+            if not (isinstance(span, list) and len(span) == 2 and all(type(v) is int for v in span)
+                    and any(lo <= span[0] < span[1] <= hi for lo, hi in scope[source['file']])):
                 outside.append(relation.get("evidence"))
     missing_scope = bool(er.get("target_figure")) and not scope and any(
         (r.get("source") or {}).get("file") not in ("case.json", "task.md") for r in selected_relations)

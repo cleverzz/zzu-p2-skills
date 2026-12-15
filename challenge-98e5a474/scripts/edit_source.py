@@ -45,7 +45,7 @@ def set_text(text, operation):
     matches = list(pattern.finditer(text))
     if not matches:
         # also accept an id on the wrapping <g>, as produced by the diagram builders
-        pattern = re.compile(r'(<g\b[^>]*\bid="' + re.escape(element_id) + r'"[^>]*>\s*<text\b[^>]*>)(.*?)(</text>)', re.S)
+        pattern = re.compile(r'(<g\b[^>]*\bid="' + re.escape(element_id) + r'"[^>]*>(?:(?!</?g\b|<text\b).)*<text\b[^>]*>)(.*?)(</text>)', re.S)
         matches = list(pattern.finditer(text))
     if len(matches) != 1:
         raise ValueError("text id %r matched %d elements" % (element_id, len(matches)))
@@ -75,16 +75,26 @@ def replace_text(text, operation):
 def reverse_line(text, operation):
     element_id = operation["id"]
     match = one_tag(text, element_id)
-    if match.group(0).startswith("<line"):
-        absolute_start = match.start()
+    if re.match(r'<g\b', match[0]):
+        close = text.find('</g>', match.end())
+        group = text[match.end():close]
+        targets = list(re.finditer(r'<(?:path|line)\b[^>]*>', group))
+        if close < 0 or '<g' in group or len(targets) != 1 or re.search(r'<(?:rect|circle|ellipse|polygon|polyline)\b', group):
+            raise ValueError('ambiguous group; target the exact edge id')
+        absolute_start = match.end() + targets[0].start()
+        target = targets[0][0]
     else:
-        close = text.find("</g>", match.end())
-        if close < 0:
-            raise ValueError("group %r has no closing tag" % element_id)
-        line_match = re.search(r"<line\b[^>]*>", text[match.end():close])
-        if not line_match:
-            raise ValueError("reverse_line currently requires a line element, not a path")
-        absolute_start = match.end() + line_match.start()
+        absolute_start, target = match.start(), match[0]
+    if re.match(r'<path\b', target):
+        from svg_geometry import reverse_path
+        attr = re.search(r'\sd="([^"]+)"', target)
+        if not attr:
+            raise ValueError('path must have a literal d attribute')
+        new = reverse_path(attr[1])
+        return (text[:absolute_start+attr.start(1)] + new + text[absolute_start+attr.end(1):],
+                {'old': attr[1], 'new': new, 'id': element_id})
+    if not re.match(r'<line\b', target):
+        raise ValueError('select a line or an open path')
     line_match = re.match(r"<line\b[^>]*>", text[absolute_start:])
     tag = line_match.group(0)
     values = {}

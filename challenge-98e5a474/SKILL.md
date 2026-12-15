@@ -38,7 +38,7 @@ python3 "$SKILL_DIR/scripts/extract_entities.py" /app/work --materials /input
 
 ### 科学内容复核（不可省略）
 
-打开 `/app/work/entities_relations.json`，对照原材料逐项检查后再画。若任务指定 figure03，长文档只自动选中其图注及引用段落的候选；其他段落保留为 `selected=false`，不得把全文关系混入目标图。若目标范围识别失败，Agent 必须手工定位，不能直接全选：
+打开 `/app/work/entities_relations.json`，对照原材料逐项检查后再画。若任务指定 figure03，先按图号、页界、段落界隔离目标图注及引用段落。检查 `scope_ranges`，用原文字符位置复核相邻图注及跨页续行。若返回 `review_targets`，按 `page_hint` 打开原图核实隐含关系，`excerpt` 仅作定位，保留无法核实的限制。遇到 `needs_coreference_review`，候选默认关闭；核对上下句，确认指代后写明 `coreference_reason` 并选中两端实体，歧义保留在不确定性中。若目标范围识别失败，Agent 必须手工定位，不能直接全选：
 
 - `relations[]`：`from` 是作用发出端，`to` 是接收端；`A 被 B 抑制` 必须是 `from=B,to=A,type=inhibition`。`binding` 必须为 `direction=undirected`，其余关系为 `forward`。符号与类型一一对应：激活=箭头、抑制=平头、结合=无向菱形、包含=菱形、磷酸化/泛素化带 P/Ub 徽标、转运=青色虚线箭头、降解=灰色平头；并列步骤用 sequence，不能把并列画成上下游。
 - 证据强度：材料中的“可能/提示/预测/may/predicted”等关系设 `evidence_strength=inferred`，图中用点线并进入 inferred 图例；否定句不得生成正向关系。
@@ -49,9 +49,10 @@ python3 "$SKILL_DIR/scripts/extract_entities.py" /app/work --materials /input
 
 ```bash
 # 3. 分层布局：前向边定层级，反馈边外侧绕行，文字自动换行，输出几何审计
-python3 "$SKILL_DIR/scripts/build_diagram.py" /app/work --out /app/output/diagram.svg
+# 指定版宽时构建和导出传相同的 --preset，例：science_single_58mm_300dpi
+python3 "$SKILL_DIR/scripts/build_diagram.py" /app/work --out /app/output/diagram.svg --preset auto
 
-# 4. 按任务指定的期刊/模板导出；未指定时 auto 选择合规的单栏或双栏 300dpi
+# 4. 指定期刊/模板优先；未指定时 auto 按字号线宽依次试单栏、双栏、300 mm 海报
 python3 "$SKILL_DIR/scripts/export_check.py" /app/output/diagram.svg \
   --formats png,pdf --params "$SKILL_DIR/resources/journal_presets.json" \
   --preset auto
@@ -80,7 +81,7 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 }
 ```
 
-`replace_text` 可按精确旧文本和 `expected` 数量替换；`recolor_marker` 按 marker id 同步箭头/平头颜色，避免红连线仍配蓝箭头。`set_attribute` 禁止修改几何属性；`reverse_line` 仅支持 line，path 需人工明确处理。编辑不得增减元素或改变 id。
+`replace_text` 可按精确旧文本和 `expected` 数量替换；`recolor_marker` 按 marker id 同步箭头/平头颜色，避免红连线仍配蓝箭头。`set_attribute` 禁止修改几何属性；`reverse_line` 支持 line 和单条开放路径（M/L/H/V/Q/C 及相对指令）。反向时倒序保留控制点。目标优先填边本身的 id；闭合、多子路径、弧线或含多个候选的组需先人工定位。`target_geometry` 对原图和成图逐一比对形状和坐标。编辑不得增减元素或改变 id。
 
 ```bash
 python3 "$SKILL_DIR/scripts/edit_source.py" /app/work/source_edit_plan.json --materials /input --out /app/output/diagram.svg
@@ -101,9 +102,19 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 - `provenance.json`：源文件 SHA-256、源版本、图元到来源映射、复现方法。
 - `result.json`：`case_id`、`status`、`main_result`、`sources`、`uncertainty`、`change_records` 以及原 `output_contract` 的全部顶层字段。已知字段填实际路径/列表，未知字段才为 null 并解释。
 
+## 密集关系和小版面
+
+生成和导出使用同一 `--preset`。纯激活、抑制、因果网络在关系至少10条且多于实体数、无着色或孤立节点时，默认按起点分面；`--layout network` 保留整体拓扑，`--layout branches` 对符合条件的稀疏图也请求分面。单栏一列、双栏至多三列。每面最多五条边，相同标签重复显示时仍对应同一实体，查 `diagram_layout.json` 的 `panels`、`panel_instances` 及每条边的来源。若任务强调环路空间位置，优先整体拓扑。复杂图仍需核查字号、线宽和页高。
+
+## 复核后交付
+
+- 引用 `source.span=[起点,终点)`，按脚本读取文本的字符位置计数，关系引用要包括两端和谓词。实测数据给出单位，别名填写 `aliases`。来源发生变化时从解析重新运行，复核数据、色标与图注。对于逐行编号的流程，保留步骤说明与编号，分支条件由 Agent 对照材料明确写入工作单。包含关系用父级指向子级；`is part of` 反向理解。
+- `source_anchor_integrity` 检查来源哈希、引用区间、实体和数值，`svg_semantics` 比对成图符号、端点、文字和色标。失败时定位错误条目、更新工作单、重建及重新导出。源图编辑时将批准的计划放在工作目录，替换文字需引自原文，`edit_plan_replay` 用原图重放计划。
+- 自动检查只覆盖明确可判读的表达；跨句指代、复杂否定和图中相对比例须对照原始材料复核。保留 `change_records` 和未能核实的限制。
+
 ## 依赖与异常处理
 
-核心脚本仅需 Python 3 标准库。PDF 文本提取优先 `pdftotext`，后备 `pypdf/PyPDF2`；位图 OCR 使用环境提供的 OCR 工具。SVG 渲染优先 `cairosvg`、`rsvg-convert` 或 Inkscape，PNG 可用 ImageMagick，TIFF 转换需 Pillow。ImageMagick 的 PDF 后备是位图，必须标记 `vector_verified=false`；工具不可用时保留 SVG 并如实报导出失败，不声称已嵌入字体或完成视觉检查。
+核心脚本仅需 Python 3 标准库。PDF 文本提取优先 `pdftotext`，后备 `pypdf/PyPDF2`；位图 OCR 使用环境提供的 OCR 工具。SVG 渲染优先 `cairosvg`、`rsvg-convert` 或 Inkscape，PNG 可用 ImageMagick，TIFF 转换需 Pillow。矢量 PDF 还可用已安装的 Chromium/Edge 无头打印（`SKILL_BROWSER` 指定程序路径），导出后核对 PDF 字体、页面尺寸和文本可选性。ImageMagick 的 PDF 后备是位图，必须标记 `vector_verified=false`；工具不可用时保留 SVG 并如实报导出失败，不声称已嵌入字体或完成视觉检查。
 
 - 材料缺失/不可读：输出 `status=partial`，列出具体文件和需要的操作。
 - 来源互相矛盾：保留两处证据，采用任务明确指定的一处；没有指定则不猜，列入 `uncertainty`。

@@ -185,6 +185,8 @@ def main():
     ap.add_argument("workdir")
     ap.add_argument("--out", required=True)
     ap.add_argument("--title", default=None)
+    ap.add_argument('--preset', default='auto')
+    ap.add_argument('--layout', choices=['auto','network','branches'], default='auto')
     args = ap.parse_args()
     with open(os.path.join(args.workdir, "entities_relations.json"), encoding="utf-8") as f:
         er = json.load(f)
@@ -237,11 +239,12 @@ def main():
         if eid not in visited:
             rank[eid] = max(rank.values()) + 1 if rank else 0
 
+    encoded, encoding_legend = encoded_colors(er)
     boxes = {}
     for eid, entity in entities.items():
-        lines = wrap_label(entity["text"])
-        width = min(240, max(112, max(display_width(line) for line in lines) * 8.5 + 28))
-        height = 28 + 22 * len(lines)
+        lines = wrap_label(entity['text'], max_width=21)
+        width = max(112, max(display_width(line) for line in lines) * 10 + 32)
+        height = 28 + 22 * (len(lines) + int(eid in encoded))
         boxes[eid] = {"width": width, "height": height, "lines": lines}
 
     levels = {}
@@ -281,6 +284,14 @@ def main():
             x += box["width"] + horizontal_gap
         y += max(boxes[eid]["height"] for eid in ids) + vertical_gap
 
+    panels, aliases = [], {}
+    active = {e[k] for e in edges for k in ('from', 'to')}
+    eligible = (edges and not encoded and active == set(entities) and not unresolved and
+                all(e['relation']['type'] in ('activation','inhibition','causality') for e in edges))
+    if eligible and (args.layout == 'branches' or (args.layout == 'auto' and len(edges) >= 10 and len(edges) > len(entities))):
+        from branch_panels import arrange
+        columns = 1 if 'single' in args.preset else 3 if 'double' in args.preset else 2
+        canvas_width, positions, panels, aliases = arrange(entities, edges, rank, boxes, columns, wrap_label)
     node_bounds = {}
     overlaps = []
     ids = list(entities)
@@ -298,16 +309,15 @@ def main():
                 overlaps.append([left, right])
 
     used = sorted(set(edge["relation"].get("type", "other") for edge in edges))
-    encoded, encoding_legend = encoded_colors(er)
     has_inferred = any((e["relation"].get("evidence_strength") or "reported") != "reported"
                        for e in edges)
     legend_height = 38 + 24 * len(used) + (22 if any(e["feedback"] for e in edges) else 0)
     if has_inferred:
         legend_height += 22
     if encoding_legend:
-        legend_height += 48
+        legend_height += 36 if encoding_legend['min'] == encoding_legend['max'] else 72
     legend_labels = [EDGE_STYLE.get(t, EDGE_STYLE["other"])["label"] for t in used]
-    required_width = max([360] + [120 + display_width(label) * 8.8 for label in legend_labels])
+    required_width = max([320 if panels else 360] + [120 + display_width(label) * 8.8 for label in legend_labels])
     if has_inferred:
         required_width = max(required_width, 48 + display_width("inferred / predicted (dotted)") * 8.8)
     if encoding_legend and encoding_legend["min"] == encoding_legend["max"]:
@@ -329,7 +339,15 @@ def main():
     legend_y = last_bottom + 60
     canvas_height = int(legend_y + legend_height + annotation_height + 45)
 
-    title = args.title if args.title is not None else (er.get("title") or er.get("case_id") or "diagram")
+    title = args.title if args.title is not None else (er.get('title') or '')
+    title_lines = wrap_label(title, max_width=max(24, int((canvas_width - 70) / 13))) if title else []
+    extra = 29 * max(0, len(title_lines) - 1)
+    if extra:
+        for eid, (x, y) in positions.items():
+            positions[eid] = (x, y + extra)
+            node_bounds[eid]['y'] += extra
+        legend_y += extra
+        canvas_height += extra
     svg = ['<svg xmlns="http://www.w3.org/2000/svg" width="%d" height="%d" viewBox="0 0 %d %d" font-family="Microsoft YaHei, Noto Sans CJK SC, Arial, Helvetica, sans-serif">' %
            (canvas_width, canvas_height, canvas_width, canvas_height)]
     svg.append('<title>%s</title>' % esc(title))
@@ -346,9 +364,34 @@ def main():
         svg.append('<marker id="%s" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">%s</marker>' %
                    (marker, shape))
     svg.append('</defs>')
-    if title:
-        svg.append('<g id="title"><text x="%.1f" y="38" text-anchor="middle" font-size="22" font-weight="bold">%s</text></g>' %
-                   (canvas_width / 2.0, esc(title)))
+    if title_lines:
+        svg.append('<g id="title">')
+        for i, line in enumerate(title_lines):
+            svg.append('<text x="%.1f" y="%d" text-anchor="middle" font-size="22" font-weight="bold">%s</text>' %
+                       (canvas_width / 2.0, 38 + 29*i, esc(line)))
+        svg.append('</g>')
+    enclosures = []
+    children = {}
+    for edge in edges:
+        if edge['relation'].get('type') == 'containment' and not edge['feedback']:
+            children.setdefault(edge['from'], set()).add(edge['to'])
+    for parent in sorted(children, key=lambda key: rank[key]):
+        members, pending = set(), [parent]
+        while pending:
+            current = pending.pop()
+            if current not in members:
+                members.add(current)
+                pending.extend(children.get(current, []))
+        pad = max(9, 24 - 5 * rank[parent])
+        group = [node_bounds[k] for k in members]
+        left, top = min(b['x'] for b in group)-pad, min(b['y'] for b in group)-pad
+        right = max(b['x']+b['width'] for b in group)+pad
+        bottom = max(b['y']+b['height'] for b in group)+pad
+        if any(b['x'] < right and b['x'] + b['width'] > left and b['y'] < bottom and b['y'] + b['height'] > top
+               for k,b in node_bounds.items() if k not in members):
+            continue
+        enclosures.append({'parent': parent, 'members': sorted(members)})
+        svg.append('<g id="enclosure-%s"><rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="15" fill="#e7f4ef" fill-opacity="0.5" stroke="#42836e" stroke-width="1.2"/></g>' % (esc(parent), left, top, right-left, bottom-top))
 
     parallel_groups = {}
     for edge in edges:
@@ -361,6 +404,14 @@ def main():
                 parallel_offsets[id(edge)] = (lane - (len(group) - 1) / 2.0) * 52
 
     geometry = []
+    if panels:
+        shift_x = (canvas_width - 368 * min(len(panels), columns)) / 2
+        svg.append('<text x="%.1f" y="%d" font-size="17" text-anchor="middle">Same label = same entity</text>' % (canvas_width / 2, 64 + extra))
+        for panel in panels:
+            panel['x'] += shift_x
+            panel['y'] += extra
+            svg.append('<g id="panel-%d"><rect x="%.1f" y="%.1f" width="360" height="%.1f" rx="10" fill="#f1f5f9"/><text x="%.1f" y="%.1f" font-size="17" fill="#374151">%d</text></g>' %
+                       (panel['panel'], panel['x'], panel['y'], panel['height'], panel['x']+5, panel['y']+21, panel['panel']))
     svg.append('<g id="edges">')
     for index, edge in enumerate(edges):
         relation = edge["relation"]
@@ -374,7 +425,13 @@ def main():
             esc(relation.get("from", "")), esc(relation.get("to", "")))
         svg.append(comment)
         badge_point = None
-        if edge["feedback"]:
+        if panels:
+            start = (x1 + boxes[edge['from']]['width']/2 + 3, y2)
+            end = (x2 - boxes[edge['to']]['width']/2 - 3, y2)
+            svg.append('<g id="relation-%d" class="relation"><line x1="%.1f" y1="%.1f" x2="%.1f" y2="%.1f" stroke="%s" stroke-width="1.8"%s marker-end="url(#%s)"><title>%s</title></line></g>' %
+                       (index, start[0], y2, end[0], y2, style['color'], dash, marker_id(relation['type']), esc(relation.get('evidence', ''))))
+            geometry.append({'index': index, 'samples': [start, end]})
+        elif edge["feedback"]:
             source_box, target_box = node_bounds[edge["from"]], node_bounds[edge["to"]]
             min_top = min(b["y"] for b in node_bounds.values())
             max_bottom = max(b["y"] + b["height"] for b in node_bounds.values())
@@ -497,14 +554,23 @@ def main():
             esc(src.get("file", "?")), esc(src.get("span", "?")), esc(entity["text"]), esc(entity.get("confidence"))))
         svg.append('<rect x="%.1f" y="%.1f" width="%.1f" height="%.1f" rx="7" fill="%s" stroke="#333333" stroke-width="1.2"/>' %
                    (x - box["width"] / 2, ypos - box["height"] / 2, box["width"], box["height"], encoded.get(eid, "#f7f9fc")))
-        first_y = ypos - (len(box["lines"]) - 1) * 11 + 6
-        svg.append('<text x="%.1f" y="%.1f" text-anchor="middle" font-size="17">' % (x, first_y))
+        first_y = ypos - (len(box['lines']) - 1 + int(eid in encoded)) * 11 + 6
+        fill = encoded.get(eid, '#f7f9fc')
+        rgb = [int(fill[i:i+2], 16) / 255 for i in (1, 3, 5)]
+        luminance = sum(k * (v / 12.92 if v <= .04045 else ((v + .055)/1.055)**2.4)
+                        for k, v in zip((.2126, .7152, .0722), rgb))
+        ink = '#ffffff' if luminance < .179 else '#000000'
+        svg.append('<text x="%.1f" y="%.1f" text-anchor="middle" fill="%s" font-size="17">' % (x, first_y, ink))
         for line_index, line in enumerate(box["lines"]):
             svg.append('<tspan x="%.1f" dy="%s">%s</tspan>' % (x, "0" if line_index == 0 else "22", esc(line)))
-        svg.append('</text></g>')
+        svg.append('</text>')
+        if eid in encoded:
+            svg.append('<text class="value" x="%.1f" y="%.1f" fill="%s" text-anchor="middle" font-size="16">%g</text>' %
+                       (x, first_y + 22 * len(box['lines']), ink, er['data_encoding']['values'][eid]))
+        svg.append('</g>')
     svg.append('</g>')
 
-    if used:
+    if used or encoding_legend:
         legend_x = max(20, (canvas_width - legend_width) / 2)
         svg.append('<g id="legend" transform="translate(%.1f,%.1f)">' % (legend_x, legend_y))
         svg.append('<rect x="0" y="-22" width="%d" height="%d" fill="white" stroke="#bbbbbb"/>' %
@@ -519,8 +585,9 @@ def main():
                        (yy - 4, yy - 4, style["color"], dash, marker_id(relation_type)))
             svg.append('<text x="96" y="%d" font-size="17">%s</text>' % (yy, esc(style["label"])))
         if any(edge["feedback"] for edge in edges):
-            svg.append('<text x="24" y="%d" font-size="17" fill="#666666">Feedback edges routed outside</text>' %
-                       (24 + len(used) * 24))
+            note = 'Feedback shown by source' if panels else 'Feedback edges routed outside'
+            svg.append('<text x="24" y="%d" font-size="17" fill="#666666">%s</text>' %
+                       (24 + len(used) * 24, note))
         if has_inferred:
             yy = 24 + len(used) * 24 + (22 if any(e["feedback"] for e in edges) else 0)
             svg.append('<g class="legend-inferred"><line x1="24" y1="%d" x2="82" y2="%d" stroke="#666666" stroke-width="2" stroke-dasharray="%s"/>' %
@@ -553,17 +620,22 @@ def main():
     os.makedirs(os.path.dirname(out), exist_ok=True)
     with open(out, "w", encoding="utf-8") as f:
         f.write("\n".join(svg))
+    import hashlib
     layout = {
+        "svg_sha256": hashlib.sha256('\n'.join(svg).encode('utf8')).hexdigest(),
         "case_id": er.get("case_id", "unknown"),
         "reviewed": bool(er.get("reviewed")),
         "canvas": {"width": canvas_width, "height": canvas_height},
         "nodes": [{"id": eid, "text": entities[eid]["text"], "center": positions[eid],
                    "bounds": node_bounds[eid]} for eid in entities],
+        'panels': panels, 'panel_instances': aliases,
         "edges": [{"from": entities[e["from"]]["text"], "to": entities[e["to"]]["text"],
+                   'from_instance': e['from'], 'to_instance': e['to'], 'panel': e.get('panel'),
                    "type": e["relation"].get("type"), "feedback": e["feedback"],
                    "parallel_offset": parallel_offsets.get(id(e), 0),
                    "evidence_strength": e["relation"].get("evidence_strength") or "reported",
-                   "source": e["relation"].get("source")} for e in edges],
+                   "endpoints": [g['samples'][0], g['samples'][-1]],
+                   "source": e["relation"].get("source")} for e, g in zip(edges, geometry)],
         "node_overlaps": overlaps,
         "straight_edge_crossings": len(crossing_pairs),
         "edge_crossing_pairs": crossing_pairs,
@@ -571,8 +643,9 @@ def main():
         "modification_badges": [dict(g["badge"], relation_index=g["index"])
                                 for g in geometry if g.get("badge")],
         "legend_bounds": {"x": max(20, (canvas_width - legend_width) / 2), "y": legend_y - 22,
-                          "width": legend_width, "height": legend_height} if used else None,
+                          "width": legend_width, "height": legend_height} if used or encoding_legend else None,
         "unresolved_relations": unresolved,
+        "enclosures": enclosures,
         "annotation_overflow": max(0, len(annotations) - 12),
         "data_encoding": encoding_legend,
     }
