@@ -33,6 +33,7 @@ python3 "$SKILL_DIR/scripts/extract_story.py" /app/work --materials /input
 - `template` 填实际 `.pptx`。任何 `needs_review` 未解决时不得设 `reviewed=true`；完成角色、数字、限制与图表复核后才设 `reviewed=true`，记录 `change_records`。
 
 ```bash
+python3 "$SKILL_DIR/scripts/plan_narrative.py" /app/work
 python3 "$SKILL_DIR/scripts/build_deck.py" /app/work --materials /input --out /app/output/presentation.pptx
 python3 "$SKILL_DIR/scripts/render_deck.py" /app/output/presentation.pptx --slides <实际页数>
 python3 "$SKILL_DIR/scripts/validate_deck.py" /app/work /app/output --materials /input
@@ -58,6 +59,12 @@ python3 "$SKILL_DIR/scripts/finalize.py" /app/work /app/output
 ```
 
 保留 `source_original.pptx`、计划与 `deck_edit_report.json`；同时提供更新后的 `deck_spec.json/slide_map.json` 再校验和收尾。
+
+## 页级证据和讲解
+
+`prior_work` 单独列出前人研究候选；引用时保留归属和文献编号。图表按工作单顺序出场，使用 `figures.json` 中同编号的原图，记录来源页码及裁剪框。示意图用于解释结构，实测结论另需数据证据；混合用途在 `figure_role_review` 解释。`paper_trace.json` 逐页记录论文页码或文本行号、原始区间、研究归属、图片 SHA-256 和图注。读图或文献归属存在歧义时人工复核。
+
+更新工作单后重跑 `plan_narrative.py`，检查 `presentation_plan.json` 每页时长、主张和 `qa_prep.md` 证据问答。源编辑也要先生成与修改后页面对应的工作单和计划，保持起始稿顺序，在编辑命令前运行 `plan_narrative.py`。PDF 裁剪优先 Poppler，也支持 PyMuPDF（本机 Python 3.7 使用 1.22.5）；裁剪后逐图复核图题和完整性。渲染文件绑定当前 PPTX 哈希，复用过期预览会失败。
 
 ## 多轮迭代与回退
 

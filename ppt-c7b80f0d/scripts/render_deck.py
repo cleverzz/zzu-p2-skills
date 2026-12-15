@@ -4,8 +4,14 @@ import argparse
 import glob
 import json
 import os
+import re
 import shutil
 import subprocess
+
+
+def natural_preview_key(path):
+    return [int(token) if token.isdigit() else token.casefold()
+            for token in re.findall(r"\d+|\D+", os.path.basename(path))]
 
 
 def main():
@@ -40,7 +46,12 @@ def main():
         win_pptx = pptx.replace("/", "\\")
         win_pdf = pdf.replace("/", "\\")
         win_preview = preview.replace("/", "\\")
-        script = '$ppt=New-Object -ComObject PowerPoint.Application; try { $p=$ppt.Presentations.Open("%s",$true,$false,$false); $p.SaveAs("%s",32); $p.Export("%s","PNG",1600,900); $p.Close() } finally { $ppt.Quit() }' % (win_pptx, win_pdf, win_preview)
+        paths = tuple(p.replace("'", "''") for p in (win_pptx, win_pdf, win_preview))
+        script = ("$ErrorActionPreference='Stop'; $ppt=New-Object -ComObject PowerPoint.Application; "
+                  "try { $p=$ppt.Presentations.Open('%s',$true,$false,$false); "
+                  "$height=[int][math]::Round(1600*$p.PageSetup.SlideHeight/$p.PageSetup.SlideWidth); "
+                  "$p.SaveAs('%s',32); $p.Export('%s','PNG',1600,$height) } "
+                  "finally { if ($p) {$p.Close()}; if ($ppt.Presentations.Count -eq 0) {$ppt.Quit()} }") % paths
         try:
             proc = subprocess.run(["powershell.exe", "-NoProfile", "-Command", script],
                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
@@ -52,12 +63,15 @@ def main():
             errors.append(str(exc))
     else:
         errors.append("no LibreOffice or PowerPoint renderer found")
-    pngs = sorted(os.path.join(preview, name) for name in os.listdir(preview)
-                  if name.lower().endswith(".png"))
+    pngs = sorted((os.path.join(preview, name) for name in os.listdir(preview)
+                   if name.lower().endswith(".png")), key=natural_preview_key)
     status = "ok" if renderer and os.path.isfile(pdf) and len(pngs) == args.slides else "failed"
     report = {"renderer": renderer, "status": status, "pdf": pdf if os.path.isfile(pdf) else None,
               "pngs": pngs, "expected_slides": args.slides, "errors": errors,
               "visual_review": "not_performed_by_script"}
+    from deck_integrity import sha
+    report['deck_sha256'] = sha(pptx)
+    report['file_hashes'] = {os.path.basename(f): sha(f) for f in pngs+[pdf] if os.path.isfile(f)}
     path = os.path.join(outdir, "render_report.json")
     with open(path, "w", encoding="utf-8") as f:
         json.dump(report, f, ensure_ascii=False, indent=2)

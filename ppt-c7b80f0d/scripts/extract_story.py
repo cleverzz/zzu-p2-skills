@@ -72,17 +72,19 @@ def strip_headings(text):
     """Blank markdown and plain section headings while preserving source offsets."""
     def blank(match):
         return "".join(ch if ch in "\r\n" else " " for ch in match.group(0))
-    text = re.sub(r"(?m)^#{1,6}[^\n]*$", blank, text)
+    text = re.sub(r'(?m)^#{1,6}[^\n]*$', blank, text)
+    text = re.sub(r'(?m)^[ \t]*\d+(?:\.\d+)+[ \t]+[A-Z][^\r\n.!?]{2,65}\r?$', blank, text)
     return SECTION_HEADING.sub(blank, text)
 
 
 SECTION_HEADING = re.compile(
     r"(?im)^\s*(?:#{1,6}\s+)?(?:\d+(?:\.\d+)*[.)]?\s+)?"
-    r"(abstract|introduction|background|methods?|materials and methods|results?|discussion|"
+    r"(abstract|introduction|background|methods?|materials and methods|model architecture|training|experimental setup|methodology|results?|discussion|"
     r"limitations?|conclusions?|references|bibliography|摘要|引言|前言|背景|研究方法|实验方法|"
     r"材料与方法|结果与分析|结果|讨论|局限性|局限|结论与展望|结论|参考文献)\s*[:：]?\s*$")
 SECTION_ROLES = {"introduction": "problem", "background": "problem",
                  "method": "methods", "methods": "methods", "materials and methods": "methods",
+                 'model architecture': 'methods', 'training': 'methods', 'experimental setup': 'methods', 'methodology': 'methods',
                  "result": "results", "results": "results", "discussion": "conclusion",
                  "limitation": "limitations", "limitations": "limitations",
                  "conclusion": "conclusion", "conclusions": "conclusion",
@@ -157,7 +159,7 @@ def split_sentences(text):
     for start, end, text_value in out:
         value = re.sub(r"\s+", " ", text_value).strip()
         value = re.sub(r"(?<=[A-Za-z])-\s+(?=[a-z])", "-", value)
-        if len(value) >= 12:
+        if len(value) >= (6 if is_chinese(value) else 12):
             cleaned.append({"start": start, "end": end, "text": value,
                             "terminal": value.endswith((".", "!", "?", "。", "！", "？"))})
     return cleaned
@@ -224,6 +226,12 @@ def evidence_headline(role, picked, figure=None):
     primary = actual[0]["text"]
     label = figure_label(primary) if figure else None
     if label:
+        if role == 'results':
+            finding = re.sub(r'\s*(?:in|see|as shown in)?\s*\(?(?:figure|fig\.?|图)\s*0*\d+[a-z]?\)?[.。]?$', '', primary, flags=re.I).strip(' .,，。')
+            if (10 <= len(finding) <= (25 if chinese else 60) and re.search(r'\d+(?:\.\d+)?\s*%|\b(?:increased|decreased|reduced|improved)\b|增加|降低|减少|提高', finding, re.I)
+                    and not figure_label(finding)):
+                brief = re.split(r'\s+(?:relative to|compared (?:to|with)|versus|vs\.)\s+', finding, maxsplit=1, flags=re.I)[0]
+                return '%s | %s' % (label, brief)
         if chinese:
             label = re.sub(r"^figure\s+", "图 ", label, flags=re.I)
             if TIME_HOURS.search(combined) or re.search(r"time[ -]?course|plateau|时间|时程|平台期", combined):
@@ -242,8 +250,10 @@ def evidence_headline(role, picked, figure=None):
         return "%s | %s" % (label, topic)
     if role == "methods":
         if chinese:
-            if re.search(r"logistic|fitted|half-maximal|model|模型|拟合|半最大", combined):
-                return "剂量反应模型拟合"
+            if re.search(r'剂量反应|半最大|剂量.{0,20}(模型|拟合)', combined):
+                return '剂量反应模型拟合'
+            if re.search(r'模型|拟合|架构', combined):
+                return '模型与方法'
             if re.search(r"cultur|\btreated\b|incubat|培养|处理|孵育", combined):
                 return "培养、处理与测量" if re.search(r"assay|measured|测量|检测", combined) else "培养与处理条件"
             if re.search(r"control|normaliz|对照|归一化|标准化", combined):
@@ -251,14 +261,18 @@ def evidence_headline(role, picked, figure=None):
             if re.search(r"assay|measured|replicat|测量|检测|重复", combined):
                 return "测量与生物学重复"
             return "方法学证据"
-        if re.search(r"logistic|fitted|half-maximal|model", combined):
-            return "Dose-response model fitting"
+        if re.search(r'dose.response|half-maximal|dose.{0,40}(?:fit|model)', combined):
+            return 'Dose-response model fitting'
+        if re.search(r'training|optimizer|learning rate', combined):
+            return 'Training procedure'
+        if re.search(r'model|architecture', combined):
+            return 'Model design'
         if re.search(r"cultur|\btreated\b|incubat", combined):
             return "Culture, treatment and measurement" if re.search(r"assay|measured", combined) else "Culture and treatment conditions"
         if re.search(r"control|normaliz", combined):
             return "Controls and signal normalization"
-        if re.search(r"assay|measured|replicat", combined):
-            return "Measurement and biological replication"
+        if re.search(r'assay|measured|replicat', combined):
+            return 'Measurement and replication' if 'replicat' in combined else 'Measurement conditions'
         return "Methods evidence"
     if chinese:
         if (TIME_HOURS.search(primary) or re.search(r"time[ -]?course|plateau|时间|时程|平台期", primary, re.I)) and \
@@ -296,7 +310,9 @@ def paper_title(docs, summary):
             low = line.lower()
             if not (18 <= len(line) <= 150):
                 continue
-            if any(bad in low for bad in ("doi", "http", "www.", "journal", "volume", "issn", "copyright")):
+            if any(bad in low for bad in ('doi', 'http', 'www.', 'journal', 'volume', 'issn', 'copyright',
+                                           'grants permission', 'proper attribution', 'reproduce the',
+                                           'all rights reserved', 'creative commons', 'arxiv:')):
                 continue
             if re.match(r"^(figure|fig\.?|table)\s*\d", low):
                 continue
@@ -313,6 +329,8 @@ def paper_title(docs, summary):
                               r"(?:whether\s+)?", "", line, flags=re.I).rstrip(".")
             stripped = re.sub(r"^(?:whether|that)\s+", "", stripped, flags=re.I).strip()
             if 18 <= len(stripped) <= 140:
+                if re.search(r'\bwhether\b', line, re.I):
+                    return 'Research question: whether ' + stripped
                 return stripped[:1].upper() + stripped[1:]
     return summary.get("case_id") or "Presentation"
 
@@ -374,10 +392,14 @@ def main():
     if not docs:
         warnings.append("no text material could be read; the agent must extract the source manually")
 
+    from paper_evidence import PRIOR
+    prior_work = []
     sentences = []
     caption_sentences = []
     for doc in docs:
-        body = scientific_body(doc["text"])
+        body = scientific_body(doc['text'])
+        body = re.sub(r'(?ims)^[ \t]*[∗*†‡]*[ \t]*(?:equal contribution\b|author contributions?\s*[:：]|作者贡献\s*[:：]).*?(?=\f|\r?\n[ \t]*\r?\n|\Z)',
+                      lambda m: re.sub(r'[^\r\n]', ' ', m[0]), body)
         section_headings = list(SECTION_HEADING.finditer(body))
         markers = [(match.start(), SECTION_ROLES[match.group(1).lower()])
                    for match in section_headings if match.group(1).lower() in SECTION_ROLES]
@@ -397,6 +419,8 @@ def main():
         for item in split_sentences(scientific_text):
             if any(item["start"] < end and item["end"] > start for start, end in doc_caption_spans):
                 continue
+            if re.search(r'(?i)\b(?:work (?:performed|done) while|author contributions?|equal contribution|corresponding author|acknowledg(?:e)?ments?)\b', item['text']):
+                continue
             if not item.get("terminal") and not figure_label(item["text"]):
                 continue
             role, strength = classify(item["text"])
@@ -415,6 +439,9 @@ def main():
             if re.match(r"^\s*(?:figure|fig\.?|图)\s*\d", item["text"], re.I):
                 record["caption"] = True
                 caption_sentences.append(record)
+                continue
+            if PRIOR.search(record['text']):
+                prior_work.append(record)
                 continue
             sentences.append(record)
 
@@ -668,6 +695,17 @@ def main():
                       "limitations": "Use the caveats under '%s' to identify which broader claims remain unsupported." % topic,
                       "conclusion_limitations": "Close the main line, then state the boundary of the claim."}.get(role, "Bridge from the previous page.")
             slide["notes"] = "%s Evidence: %s." % (bridge, source_pointer)
+        facts = ' '.join(bullets)
+        quantities = list(dict.fromkeys(re.findall(r'(?<![\w.])[-+]?\d+(?:\.\d+)?\s*(?:%|mg/mL|nM|µM|μM|mM|hours?|min|h|小时|分钟|°C|倍)(?![A-Za-z])', facts)))
+        if quantities and role in ('problem_methods', 'methods', 'results'):
+            values = '、'.join(quantities) if is_chinese(first) else ', '.join(quantities)
+            if role == 'results':
+                cue = ('指出图中与 %s 对应的比较，交代参照组和不确定性。' % values if is_chinese(first)
+                       else 'Point out the comparison behind %s and name its reference before interpreting it.' % values)
+            else:
+                cue = ('请听众记住条件 %s，说明这些条件限定了哪项比较。' % values if is_chinese(first)
+                       else 'Call attention to %s and explain which comparison these conditions define.' % values)
+            slide['notes'] = cue + ' ' + slide['notes']
         slides.append(slide)
 
     # Bind every figure explicitly named by the work order when a real candidate exists.
@@ -723,7 +761,7 @@ def main():
            "requested_slide_count": requested, "template": summary.get("template"),
            "source_text_cache": "source_texts.jsonl",
            "title_source": "first heading or first informative line of the primary document",
-           "slides": slides, "figure_hints": unique_hints,
+           "slides": slides, "figure_hints": unique_hints, 'prior_work': prior_work,
            "available_images": [m["name"] for m in summary.get("materials", []) if m.get("kind") == "image"],
            "extraction_warnings": warnings, "change_records": [],
            "notes": ("Agent must rewrite every bullet as a claim, verify each number against evidence[].quote, "

@@ -2,9 +2,8 @@
 """Locate figure captions in the supplied PDFs and render figure crops.
 
 The output is a candidate list for agent review, not a claim about scientific
-content. Rasterisation needs poppler (`pdftoppm`) or a platform PDF renderer;
-when neither exists the captions are still mapped to pages and bounding boxes
-so the agent can render and crop without re-reading the whole PDF.
+content. Use Poppler or optional PyMuPDF for coordinates and rasterisation.
+When only coordinates are available, retain the candidate boxes for review.
 """
 import argparse
 import json
@@ -33,7 +32,31 @@ def canonical_label(kind, token):
 
 
 def pdf_pages(pdf, workdir):
-    """Return [{width, height, lines:[{x0,y0,x1,y1,text}]}] using pdftotext -bbox."""
+    """Read layout coordinates using Poppler or the optional PyMuPDF backend."""
+    pages, reason = poppler_pages(pdf)
+    if pages:
+        return pages, None
+    try:
+        import fitz
+        pages = []
+        with fitz.open(pdf) as doc:
+            for page in doc:
+                lines = []
+                for block in page.get_text('dict', flags=0)['blocks']:
+                    for line in block.get('lines', []):
+                        x0,y0,x1,y1 = line['bbox']
+                        text = ''.join(span['text'] for span in line['spans']).strip()
+                        if text:
+                            lines.append(dict(x0=x0,y0=y0,x1=x1,y1=y1,text=text))
+                images = [m['bbox'] for m in page.get_image_info() if m['width'] >= 60 and m['height'] >= 60]
+                pages.append(dict(width=page.rect.width, height=page.rect.height, images=images,
+                                  lines=sorted(lines, key=lambda line: (line['y0'],line['x0']))))
+        return pages, None
+    except (ImportError, OSError, ValueError, RuntimeError, AttributeError) as exc:
+        return None, '%s; PyMuPDF: %s' % (reason or 'empty bounding boxes', exc)
+
+
+def poppler_pages(pdf):
     pdftotext = which("pdftotext")
     if not pdftotext:
         return None, "pdftotext not available"
@@ -70,7 +93,17 @@ def crop(pdf, page, box, out_path):
     """Render one page region. box is (x0, y0, x1, y1) in PDF points."""
     pdftoppm = which("pdftoppm")
     if not pdftoppm:
-        return None, "pdftoppm not available"
+        try:
+            import fitz
+            with fitz.open(pdf) as doc:
+                clip = fitz.Rect(*box) & doc[page - 1].rect
+                if clip.is_empty:
+                    return None, 'empty figure region'
+                os.makedirs(os.path.dirname(out_path), exist_ok=True)
+                doc[page - 1].get_pixmap(dpi=DPI, clip=clip, alpha=False).save(out_path)
+                return out_path, None
+        except (ImportError, OSError, RuntimeError, AttributeError, ValueError, TypeError) as exc:
+            return None, 'pdftoppm unavailable; PyMuPDF: %s' % exc
     scale = DPI / 72.0
     x0, y0, x1, y1 = box
     args = [pdftoppm, "-png", "-r", str(DPI), "-f", str(page), "-l", str(page),
@@ -131,10 +164,20 @@ def find_captions(pages):
                 previous_line = continuation
                 continuation_count += 1
             top, bbox_method = figure_top(page, index)
-            found.append({"label": label, "caption": caption_text[:500], "caption_lines": 1 + continuation_count,
-                          "page": number,
-                          "page_label": "p.%d" % number, "bbox_method": bbox_method,
-                          "bbox_pt": [round(0.0, 1), round(top, 1), round(page["width"], 1), round(line["y0"] - 2, 1)]})
+            left, right = 0, page['width']
+            images = [b for b in page.get('images', []) if 0 <= line['y0']-b[3] <= 60 and b[3]-b[1] > 40]
+            if images and kind == 'Figure':
+                top = min(b[1] for b in images)
+                left, right = min(b[0] for b in images), max(b[2] for b in images)
+                for item in page['lines'][:index]:
+                    if (top-26 <= item['y0'] <= top and item['x0'] < right and item['x1'] > left and len(item['text']) < 45):
+                        top = min(top, item['y0'])
+                        left, right = min(left, item['x0']), max(right, item['x1'])
+                left, top, right = max(0,left-5), max(0,top-5), min(page['width'],right+5)
+                bbox_method = 'embedded-image-union'
+            found.append({'label': label, 'caption': caption_text[:500], 'caption_lines': 1 + continuation_count,
+                          'page': number, 'page_label': 'p.%d' % number, 'bbox_method': bbox_method,
+                          'bbox_pt': [round(v, 1) for v in (left, top, right, line['y0']-2)]})
     return found
 
 
@@ -198,6 +241,10 @@ def main():
     next_actions.append("Open every rendered crop before use; discard crops that contain body text "
                         "instead of a figure.")
 
+    from deck_integrity import sha
+    for item in figures:
+        if item.get('rendered') and os.path.isfile(item['path']):
+            item['sha256'] = sha(item['path'])
     payload = {"pdfs": [os.path.basename(p) for p in pdfs], "figures": figures,
                "toolbox": toolbox, "notes": notes, "next_actions": next_actions,
                "guidance": "Captions and page boxes are candidates. The agent must confirm each crop "

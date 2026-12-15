@@ -37,7 +37,7 @@ TRAILING = re.compile(r"[\s,，;；:：。\.]+$")
 
 def extract_pdf(path):
     try:
-        proc = subprocess.run(["pdftotext", "-layout", path, "-"], check=True,
+        proc = subprocess.run(["pdftotext", "-enc", "UTF-8", "-layout", path, "-"], check=True,
                               stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=120)
         return proc.stdout.decode("utf-8", errors="replace"), None
     except Exception as cli_error:
